@@ -38,6 +38,9 @@ type Config struct {
 	// apart from DirectDomains so it is never written back to socksit.yaml and
 	// never survives the machine it was detected on.
 	ExtraDirectDomains []string `yaml:"-"`
+	// VPNDNSRoutes is populated at runtime from an active OpenConnect/TAP
+	// adapter. It is not persisted or accepted from managed configuration.
+	VPNDNSRoutes []VPNDNSRoute `yaml:"-"`
 	// DirectDomains are names that must never go through the proxy — the
 	// name-space counterpart of DirectSubnets. Each entry does two things: the
 	// name is exempt from fake-ip (so the app connects to its real address) and
@@ -277,9 +280,22 @@ var DefaultDirectDomains = []string{
 	".msftncsi.com", ".msftconnecttest.com",
 }
 
+// VPNDNSRoute is an ephemeral split-DNS rule discovered from Windows adapters.
+// DomainSuffix always starts with a dot. The server is dialled through Interface
+// so sing-box's physical-default-interface detection cannot send it outside VPN.
+type VPNDNSRoute struct {
+	DomainSuffix string
+	Server       string
+	Interface    string
+}
+
 // DNS carries the fake-ip range for the (IPv4-only) datapath.
 type DNS struct {
 	FakeIPv4 string `yaml:"fakeip_v4"`
+	// OpenConnectDomains supplements DNS suffixes published by OpenConnect GUI.
+	// Use it when the VPN assigns DNS servers but does not publish its split-DNS
+	// suffixes on the Windows adapter (for example: [.corp.example]).
+	OpenConnectDomains []string `yaml:"openconnect_domains,omitempty"`
 	// FakeIPAll (default true) hands a fake-ip to EVERY name lookup instead of
 	// only the proxied apps' ones. Selecting by process at DNS time does not work
 	// on Windows: the query is sent by the DNS Client service, not by the
@@ -574,6 +590,27 @@ func ValidDomainEntry(s string) error {
 	return nil
 }
 
+// NormalizeVPNSuffix turns a Windows connection-specific DNS suffix or a YAML
+// override into a sing-box suffix match. Invalid values are ignored rather
+// than becoming broad DNS rules for unrelated names.
+func NormalizeVPNSuffix(raw string) string {
+	s := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "."))
+	if s == "" || len(s) > 253 || net.ParseIP(s) != nil {
+		return ""
+	}
+	for _, label := range strings.Split(s, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return ""
+		}
+		for _, ch := range label {
+			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+				return ""
+			}
+		}
+	}
+	return "." + s
+}
+
 // EffectiveDirectDomains is the configured never-proxied name list, or the
 // built-in defaults when the key is absent. An explicit empty list exempts none.
 func (c *Config) EffectiveDirectDomains() []string {
@@ -718,6 +755,11 @@ func (c *Config) Validate() error {
 	for _, d := range c.DirectDomains {
 		if err := ValidDomainEntry(d); err != nil {
 			return fmt.Errorf("direct_domains: %w", err)
+		}
+	}
+	for _, d := range c.DNS.OpenConnectDomains {
+		if NormalizeVPNSuffix(d) == "" {
+			return fmt.Errorf("dns.openconnect_domains: invalid suffix %q", d)
 		}
 	}
 	for _, d := range c.ManagedDomains {

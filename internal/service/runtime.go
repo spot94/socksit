@@ -66,16 +66,18 @@ type Runtime struct {
 	runEngine   func(ctx context.Context, sup *engine.Supervisor) error
 	stopTimeout time.Duration
 
-	enabled      atomic.Bool
-	sup          atomic.Pointer[engine.Supervisor]
-	restartCh    chan struct{}
-	log          io.Writer
-	lastUpdate   atomic.Pointer[updates.Result]
-	lastConfig   atomic.Pointer[configFetchResult]
-	vpnHosts     atomic.Value // string: VPN gateway names last exempted, so the log fires only on change
-	egress       atomic.Value // egressPin: adapter the running config binds the SOCKS dial to
-	egressHealth atomic.Value // egressHealth: last verdict on whether that binding still works
-	egressVia    atomic.Value // string: adapter that does reach the proxy, when the pinned one cannot
+	enabled       atomic.Bool
+	sup           atomic.Pointer[engine.Supervisor]
+	restartCh     chan struct{}
+	log           io.Writer
+	lastUpdate    atomic.Pointer[updates.Result]
+	lastConfig    atomic.Pointer[configFetchResult]
+	vpnHosts      atomic.Value // string: VPN gateway names last exempted, so the log fires only on change
+	vpnDNSApplied atomic.Value // string: split-DNS rules in the current engine config
+	vpnDNSManual  atomic.Value // []string: configured OpenConnect suffix fallback
+	egress        atomic.Value // egressPin: adapter the running config binds the SOCKS dial to
+	egressHealth  atomic.Value // egressHealth: last verdict on whether that binding still works
+	egressVia     atomic.Value // string: adapter that does reach the proxy, when the pinned one cannot
 }
 
 func (r *Runtime) configPath() string { return filepath.Join(r.DataDir, "socksit.yaml") }
@@ -140,6 +142,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	// change": that reacted to sing-box's own auto_route edits and churned (U6).
 	// See egress_windows.go for the comparison that keeps it quiet.
 	go r.superviseProxyEgress(ctx)
+	go r.superviseOpenConnectDNS(ctx)
 
 	// IPC control server. Its DACL must grant whoever is logged in, so it is
 	// rebound when the interactive user appears or changes (see superviseControlPipe).
@@ -282,6 +285,7 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 		// restart does not strand apps holding an address minted by the previous run.
 		cfg.CachePath = filepath.Join(r.DataDir, "cache.db")
 		r.applyVPNGatewayExemptions(cfg)
+		r.applyOpenConnectDNS(cfg)
 		r.invalidateFakeIPCache(cfg)
 		js, err := singbox.GenerateJSON(cfg)
 		if err == nil {
@@ -297,6 +301,8 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 			}
 			continue
 		}
+		r.vpnDNSApplied.Store(vpnDNSKey(cfg.VPNDNSRoutes))
+		r.vpnDNSManual.Store(append([]string(nil), cfg.DNS.OpenConnectDomains...))
 
 		sup := engine.New(engine.Options{
 			EnginePath: r.EnginePath,

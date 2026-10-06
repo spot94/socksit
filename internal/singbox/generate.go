@@ -94,6 +94,21 @@ func Generate(c *config.Config) (*Config, error) {
 	// local and blocklist selects the proxied set by inverting the app match.
 	out.DNS.Final = tagLocal
 	fakeAll := c.FakeIPForAll()
+	// Windows' generic resolver can choose a public DNS server while OpenConnect
+	// has a split-horizon answer on its own adapter. Send its advertised zones to
+	// that adapter's DNS server before either local or global fake-IP rules match.
+	for i, route := range c.VPNDNSRoutes {
+		tag := fmt.Sprintf("dns-openconnect-%d", i)
+		out.DNS.Servers = append(out.DNS.Servers, DNSServer{
+			Type: "udp", Tag: tag, Server: route.Server,
+			ServerPort: 53, BindInterface: route.Interface,
+		})
+		out.DNS.Rules = append(out.DNS.Rules, DNSRule{
+			Domain:       []string{strings.TrimPrefix(route.DomainSuffix, ".")},
+			DomainSuffix: []string{route.DomainSuffix},
+			Action:       "route", Server: tag,
+		})
+	}
 
 	// 1. Names that must resolve for real: mDNS/intranet suffixes (their true
 	// address decides routing, so a fake-ip would send LAN traffic the wrong way)

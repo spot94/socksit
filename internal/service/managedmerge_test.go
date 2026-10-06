@@ -52,6 +52,7 @@ func TestReplaceModeKeepsLocalNetworkFacts(t *testing.T) {
 	local := config.Default()
 	local.BypassCIDRs = []string{"198.18.0.0/15"} // a FakeIP router in front of us
 	local.DirectDomains = []string{"agent-gw.example.com"}
+	local.DNS.OpenConnectDomains = []string{".corp.example"}
 
 	feed := []byte("proxy:\n  address: 10.9.9.9\n  port: 1080\nmode: allowlist\napps: [claude.exe]\n")
 	fresh := config.Default()
@@ -62,6 +63,9 @@ func TestReplaceModeKeepsLocalNetworkFacts(t *testing.T) {
 	if len(fresh.DirectDomains) != 1 || fresh.DirectDomains[0] != "agent-gw.example.com" {
 		t.Errorf("a silent feed must leave the local names alone, got %v", fresh.DirectDomains)
 	}
+	if len(fresh.DNS.OpenConnectDomains) != 1 || fresh.DNS.OpenConnectDomains[0] != ".corp.example" {
+		t.Errorf("OpenConnect zones must survive a refresh, got %v", fresh.DNS.OpenConnectDomains)
+	}
 
 	// When the feed DOES carry names, replace mode means replace.
 	withDomains := []byte("proxy:\n  address: 10.9.9.9\n  port: 1080\nmode: allowlist\ndirect_domains: [.corp.example]\n")
@@ -70,5 +74,23 @@ func TestReplaceModeKeepsLocalNetworkFacts(t *testing.T) {
 	keepLocalNetworkFacts(fresh, local, withDomains)
 	if len(fresh.DirectDomains) != 1 || fresh.DirectDomains[0] != ".corp.example" {
 		t.Errorf("the feed's names must win when it sets them, got %v", fresh.DirectDomains)
+	}
+	if len(fresh.DNS.OpenConnectDomains) != 1 || fresh.DNS.OpenConnectDomains[0] != ".corp.example" {
+		t.Errorf("OpenConnect zones remain local when the feed sets names, got %v", fresh.DNS.OpenConnectDomains)
+	}
+}
+
+func TestOverrideModeKeepsLocalOpenConnectZones(t *testing.T) {
+	local := config.Default()
+	local.Proxy.Address = "10.0.0.1"
+	local.DNS.OpenConnectDomains = []string{".corp.example"}
+	feed := []byte("proxy: {address: 10.9.9.9, port: 1080}\ndns: {openconnect_domains: [.other.example]}\n")
+	merged, err := mergeManagedConfig(local, feed)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	keepLocalNetworkFacts(merged, local, feed)
+	if len(merged.DNS.OpenConnectDomains) != 1 || merged.DNS.OpenConnectDomains[0] != ".corp.example" {
+		t.Errorf("remote feed must not replace this machine's VPN zones: %v", merged.DNS.OpenConnectDomains)
 	}
 }

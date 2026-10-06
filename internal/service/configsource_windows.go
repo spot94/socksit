@@ -221,8 +221,12 @@ func (r *Runtime) fetchConfig(ctx context.Context) (configFetchResult, error) {
 //   - direct_domains may come from the feed. When it does not — an older server,
 //     or the field left empty — the local list stays: it is where a user puts the
 //     endpoint that refuses the proxy's address, and losing it re-breaks the app.
+//   - dns.openconnect_domains describes this client's VPN search zones. A fleet
+//     feed cannot determine which TAP adapter owns them, so always keep the
+//     local list, including when the feed uses override mode.
 func keepLocalNetworkFacts(newCfg, local *config.Config, body []byte) {
 	newCfg.BypassCIDRs = local.BypassCIDRs
+	newCfg.DNS.OpenConnectDomains = append([]string(nil), local.DNS.OpenConnectDomains...)
 	if !feedHasKey(body, "direct_domains") {
 		newCfg.DirectDomains = local.DirectDomains
 	}

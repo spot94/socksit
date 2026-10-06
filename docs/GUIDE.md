@@ -159,6 +159,7 @@ kill_switch: true       # true | false (fail-open)
 show_tray: true         # true | false — значок в трее, пока служба установлена
 dns:
   fakeip_v4: 198.18.0.0/15   # диапазон «поддельных» адресов (обычно менять не нужно)
+  # openconnect_domains: [.corp.example] # если OpenConnect GUI не публикует суффиксы в Windows
 control:
   clash_api: 127.0.0.1:9797  # локальный порт статистики (только loopback)
 ```
@@ -174,6 +175,7 @@ control:
 | `kill_switch` | `true` — блокировать при обрыве; `false` — пускать напрямую. |
 | `show_tray` | `true` (по умолч.) — держать значок в трее, пока служба установлена; `false` — трей не запускается, запущенный закрывается. |
 | `dns.fakeip_v4` | Диапазон fake-ip. По умолчанию корректен. |
+| `dns.openconnect_domains` | Необязательные локальные DNS-суффиксы для OpenConnect GUI, например `[.corp.example]`. При активном VPN запросы этих зон идут на DNS-сервер его TAP-адаптера. |
 | `control.clash_api` | Порт статистики (loopback). |
 | `update.endpoint` | База релизов (GitHub `…/releases/latest/download`); пусто = обновления выкл. |
 | `update.channel` | `stable` \| `beta`. |
@@ -182,6 +184,16 @@ control:
 | `update.proxy` | Как ходить на endpoint: `""` напрямую \| `system` \| `use-socks` \| `socks5://…` \| `http://…`. |
 
 Проще задавать всё в окне настроек — файл трогать не обязательно.
+
+Если при подключённом OpenConnect GUI внутреннее имя получает внешний IP только с
+включённым SocksIt, проверьте DNS-суффикс и DNS-сервер VPN-адаптера через
+`Get-DnsClient` и `Get-DnsClientServerAddress -AddressFamily IPv4`. SocksIt берёт
+опубликованные адаптером суффиксы автоматически. Если их нет, добавьте нужные зоны
+в `dns.openconnect_domains` в локальном `socksit.yaml` и сохраните файл; служба
+применит его без переустановки. Этот список хранится на клиенте и переживает
+обновление управляемого конфига. При нескольких активных TAP/OpenConnect-адаптерах
+ручной список не назначается автоматически: сначала отключите лишние VPN или
+настройте суффиксы в самом VPN-клиенте.
 
 ---
 

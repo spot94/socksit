@@ -27,9 +27,12 @@ type DNS struct {
 }
 
 type DNSServer struct {
-	Type       string `json:"type"`
-	Tag        string `json:"tag"`
-	Inet4Range string `json:"inet4_range,omitempty"`
+	Type          string `json:"type"`
+	Tag           string `json:"tag"`
+	Inet4Range    string `json:"inet4_range,omitempty"`
+	Server        string `json:"server,omitempty"`
+	ServerPort    int    `json:"server_port,omitempty"`
+	BindInterface string `json:"bind_interface,omitempty"`
 }
 
 type DNSRule struct {
