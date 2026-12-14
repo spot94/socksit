@@ -23,10 +23,19 @@ jobs:
           cache: true
       - name: go vet
         run: go vet ./...
+      - name: Fetch pinned sing-box engine for integration tests
+        shell: pwsh
+        run: |
+          pwsh -File build/fetch-engine.ps1
+          if (-not (Test-Path assets/bin/sing-box.exe)) { throw 'pinned engine is required for integration tests' }
       - name: go test
         env:
           CGO_ENABLED: '0'
         run: go test ./...
+      - name: Verify embedded-engine build
+        env:
+          CGO_ENABLED: '0'
+        run: go build -tags embed_engine ./cmd/socksit
 
   installer:
     runs-on: windows-latest

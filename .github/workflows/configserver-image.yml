@@ -32,7 +32,21 @@ permissions:
   packages: write
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test server with race detector
+        run: go test -race ./internal/configserver ./cmd/configserver
+      - name: Build server container
+        run: docker build -f deploy/configserver/Dockerfile .
+
   image:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
