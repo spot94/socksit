@@ -23,7 +23,7 @@ SmartScreen-трения) сертификата подписи; без серт
 $env:CGO_ENABLED = "0"
 go build -o bin\socksit.exe .\cmd\socksit
 
-# движок sing-box лежит в assets\bin\sing-box.exe (pinned v1.13.14)
+# движок sing-box лежит в assets\bin\sing-box.exe (pinned v1.14.9)
 ```
 
 Регистрация сервиса (из-под администратора):

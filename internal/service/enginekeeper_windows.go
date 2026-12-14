@@ -51,7 +51,7 @@ const (
 	engineFetchRetryMin = time.Minute      // after a failed attempt, doubling up to...
 	engineFetchRetryMax = 30 * time.Minute
 	engineRecheck       = time.Hour        // how often to look again when there is nothing to fetch
-	engineFetchTimeout  = 15 * time.Minute // one attempt, all sources together
+	engineFetchTimeout  = 30 * time.Minute // one attempt, all sources together: ~80 MiB at 50 KiB/s
 	engineTrial         = 2 * time.Minute  // how long a new engine must run before the old one is dropped
 	engineRejectFor     = 24 * time.Hour   // how long a rolled-back engine is left alone
 	engineLookAgain     = time.Second      // pause before asking an engine that would not answer once more
@@ -154,7 +154,7 @@ func engineShape(info enginedl.Info) string {
 	return ""
 }
 
-// look classifies the engine at path. Classifying means hashing ~45 MiB and
+// look classifies the engine at path. Classifying means hashing ~80 MiB and
 // possibly running the file, and the answer cannot change while the file does
 // not, so it is remembered against the file's size and modification time.
 func (k *engineKeeper) look(path string) enginedl.Info {

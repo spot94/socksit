@@ -73,7 +73,8 @@ func Install(currentExe string) error {
 			if err != nil {
 				return fmt.Errorf("prepare engine download: %w", err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			// The archive is ~32 MiB: ten minutes let it through at ~55 KiB/s.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
 			if err := enginedl.Ensure(ctx, client, enginePath); err != nil {
 				return fmt.Errorf("sing-box.exe was not found next to %s and could not be downloaded: %w", currentExe, err)

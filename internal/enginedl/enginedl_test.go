@@ -24,10 +24,14 @@ import (
 )
 
 func TestParseVersion(t *testing.T) {
-	// The real output of the 1.13.14 build, trailing lines included.
-	out := "sing-box version 1.13.14\n\nEnvironment: go1.26.4 windows/amd64\nTags: with_gvisor\nRevision: 25a600d\nCGO: disabled\n"
-	if v, err := parseVersion([]byte(out)); err != nil || v != "1.13.14" {
-		t.Fatalf("parseVersion = %q, %v", v, err)
+	// The real output of the 1.13.14 and 1.14.9 builds, trailing lines included.
+	for want, out := range map[string]string{
+		"1.13.14": "sing-box version 1.13.14\n\nEnvironment: go1.26.4 windows/amd64\nTags: with_gvisor\nRevision: 25a600d\nCGO: disabled\n",
+		"1.14.9":  "sing-box version 1.14.9\n\nEnvironment: go1.26.11 windows/amd64\nTags: with_gvisor,with_quic\nRevision: 45705f2\nCGO: disabled\n",
+	} {
+		if v, err := parseVersion([]byte(out)); err != nil || v != want {
+			t.Fatalf("parseVersion = %q, %v; want %q", v, err, want)
+		}
 	}
 	if v, err := parseVersion([]byte("sing-box version v1.14.9-rc.1\r\n")); err != nil || v != "1.14.9-rc.1" {
 		t.Fatalf("parseVersion with a v prefix and CRLF = %q, %v", v, err)

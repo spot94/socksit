@@ -34,12 +34,12 @@ import (
 // both together when updating the pinned sing-box (TestPinMatchesVersionFile and
 // TestStagedEngineIsPinned fail when they drift apart).
 const (
-	Version = "1.13.14"
-	SHA256  = "db0d779948214cf761011d154c3a5da36df20394fa01a9fc798f1dc39fe9d183"
+	Version = "1.14.9"
+	SHA256  = "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c"
 
 	OfficialZipURL = "https://github.com/SagerNet/sing-box/releases/download/v" + Version +
 		"/sing-box-" + Version + "-windows-amd64.zip"
-	maxRead = 120 << 20 // 120 MiB cap (engine ~45 MiB, zip ~20 MiB)
+	maxRead = 160 << 20 // 160 MiB cap (engine ~79 MiB, zip ~32 MiB)
 )
 
 // The pin as the code consults it. Variables only so tests can stand in a local
@@ -142,7 +142,7 @@ func fromRelease(ctx context.Context, client *http.Client, rel Release) ([]byte,
 
 // unbounded drops the client's whole-request timeout. That timeout also covers
 // reading the body, and the callers' clients set it for manifest-sized requests:
-// at 20 seconds a ~20 MiB archive only fits through a fast link. The context
+// at 20 seconds a ~32 MiB archive only fits through a fast link. The context
 // passed to every request bounds the download instead.
 func unbounded(client *http.Client) *http.Client {
 	if client == nil {
