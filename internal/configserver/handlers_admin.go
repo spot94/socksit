@@ -1,6 +1,7 @@
 package configserver
 
 import (
+	"errors"
 	"net/http"
 )
 
@@ -23,26 +24,41 @@ func (s *Server) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Name = r.PathValue("name") // the URL segment is authoritative
-	// Operators can edit routing but not migration: keep the profile's existing
-	// migration regardless of what they submit.
-	if s.auth.roleOf(r) == RoleOperator {
-		if cur, err := s.store.GetProfile(v.Name); err == nil {
-			v.Migrate = cur.Migrate
-		} else {
-			v.Migrate = nil
-		}
+	var err error
+	switch s.auth.roleOf(r) {
+	case RoleAdmin:
+		err = s.store.SaveProfileAtRevision(&v)
+	case RoleOperator:
+		err = s.store.SaveRoutingProfileAtRevision(&v)
+	default:
+		http.Error(w, "invalid role", http.StatusForbidden)
+		return
 	}
-	if err := s.store.SaveProfile(&v); err != nil {
+	if err != nil {
+		if errors.Is(err, ErrProfileConflict) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	s.audit.Log(s.auth.actor(r), "save profile", "profile \""+v.Name+"\"", s.auth.clientIP(r))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revision": v.Revision})
 }
 
 func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if err := s.store.DeleteProfile(name); err != nil {
+	var err error
+	switch s.auth.roleOf(r) {
+	case RoleAdmin:
+		err = s.store.DeleteProfile(name)
+	case RoleOperator:
+		err = s.store.DeleteRoutingProfile(name)
+	default:
+		http.Error(w, "invalid role", http.StatusForbidden)
+		return
+	}
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

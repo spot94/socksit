@@ -401,7 +401,7 @@ $('#btnTestLdap').onclick = async ()=>{
 };
 
 /* ---- profiles ---- */
-let current = null, pubKey = '';
+let current = null, currentRevision = '', pubKey = '';
 async function loadProfiles(){
   const {profiles} = await api('/api/profiles');
   const box = $('#plist'); box.innerHTML='';
@@ -416,6 +416,7 @@ async function loadProfiles(){
 async function selectProfile(name){
   current = name;
   const v = await api('/api/profiles/'+encodeURIComponent(name));
+  currentRevision = v.revision || '';
   $('#pName').textContent = name;
   $('#fAddr').value=v.address||''; $('#fPort').value=v.port||1080; $('#fMode').value=v.mode||'allowlist';
   $('#fUdp').value=v.udp||'user'; $('#fKill').value=v.killSwitch||'user';
@@ -428,14 +429,14 @@ async function selectProfile(name){
 }
 function collect(){
   const lines = s => (s||'').split('\n').map(x=>x.trim()).filter(Boolean);
-  return { address:$('#fAddr').value.trim(), port:parseInt($('#fPort').value||'1080',10), mode:$('#fMode').value,
+  return { revision:currentRevision, address:$('#fAddr').value.trim(), port:parseInt($('#fPort').value||'1080',10), mode:$('#fMode').value,
     udp:$('#fUdp').value, killSwitch:$('#fKill').value,
     apps:lines($('#fApps').value), subnets:lines($('#fSubnets').value), domains:lines($('#fDomains').value),
     migrate:{ configUrl:$('#mConfigUrl').value.trim(), merge:$('#mMerge').value, updateEndpoint:$('#mUpdEndpoint').value.trim(),
       updateChannel:$('#mUpdChannel').value.trim(), updateMode:$('#mUpdMode').value, pubkey:$('#mPubKey').value.trim() } };
 }
 $('#btnSaveProfile').onclick = async () => {
-  try{ await api('/api/profiles/'+encodeURIComponent(current),'POST',collect()); banner($('#editBanner'),'ok',t('msg.savedSigned')); renderSnippet(); }
+  try{ const saved = await api('/api/profiles/'+encodeURIComponent(current),'POST',collect()); currentRevision=saved.revision||''; banner($('#editBanner'),'ok',t('msg.savedSigned')); renderSnippet(); }
   catch(e){ banner($('#editBanner'),'err', e.message); }
 };
 $('#btnDeleteProfile').onclick = async () => {
@@ -448,6 +449,7 @@ async function newProfile(){
   if(!name) return;
   if(!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)){ alert(t('alert.invalidName')); return; }
   current = name;
+  currentRevision = '';
   $('#pName').textContent=name; $('#fAddr').value=''; $('#fPort').value=1080; $('#fMode').value='allowlist';
   $('#fUdp').value='user'; $('#fKill').value='user'; $('#fApps').value=''; $('#fSubnets').value='';
   $('#mConfigUrl').value=''; $('#mMerge').value=''; $('#mUpdEndpoint').value=''; $('#mUpdChannel').value=''; $('#mUpdMode').value=''; $('#mPubKey').value='';

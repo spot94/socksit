@@ -8,7 +8,9 @@ package configserver
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -114,6 +116,7 @@ func (s *Store) setKey(priv ed25519.PrivateKey) (string, error) {
 // policy like config_source/update — those stay on the client).
 type ProfileView struct {
 	Name       string   `json:"name"`
+	Revision   string   `json:"revision,omitempty"` // content revision for optimistic writes
 	Address    string   `json:"address"`
 	Port       int      `json:"port"`
 	UDP        string   `json:"udp"` // "on" | "off" | "user"
@@ -241,19 +244,69 @@ func (s *Store) GetProfile(name string) (*ProfileView, error) {
 	if yaml.Unmarshal(b, &raw) == nil {
 		pv.Domains = raw.DirectDomains
 	}
+	var migrationBytes []byte
 	if mb, err := os.ReadFile(s.migrateYamlPath(name)); err == nil {
+		migrationBytes = mb
 		var fm feedMigrate
 		if yaml.Unmarshal(mb, &fm) == nil {
 			pv.Migrate = &MigrateView{ConfigURL: fm.ConfigURL, Merge: fm.Merge, PubKey: fm.PubKey,
 				UpdateEndpoint: fm.UpdateEndpoint, UpdateChannel: fm.UpdateChannel, UpdateMode: fm.UpdateMode}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
+	pv.Revision = profileRevision(b, migrationBytes)
 	return pv, nil
 }
 
 // SaveProfile validates the view (using the real client schema), writes the
 // routing-only feed YAML, and signs it. Requires a signing key.
 func (s *Store) SaveProfile(v *ProfileView) error {
+	return s.saveProfile(v, false, nil)
+}
+
+var ErrProfileConflict = errors.New("profile changed; reload it before saving")
+
+// SaveProfileAtRevision rejects stale browser edits, including an attempt to
+// create a profile that another request has created since the editor opened.
+func (s *Store) SaveProfileAtRevision(v *ProfileView) error {
+	return s.saveProfile(v, false, &v.Revision)
+}
+
+// SaveRoutingProfile changes routing without allowing an operator to change or
+// discard a migration. The read and write share one lock with admin updates.
+func (s *Store) SaveRoutingProfile(v *ProfileView) error {
+	return s.saveProfile(v, true, nil)
+}
+
+func (s *Store) SaveRoutingProfileAtRevision(v *ProfileView) error {
+	return s.saveProfile(v, true, &v.Revision)
+}
+
+func profileRevision(body, migration []byte) string {
+	h := sha256.New()
+	h.Write(body)
+	h.Write([]byte{0})
+	h.Write(migration)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Store) currentRevisionLocked(name string) (string, error) {
+	body, err := os.ReadFile(s.yamlPath(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	migration, err := os.ReadFile(s.migrateYamlPath(name))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return profileRevision(body, migration), nil
+}
+
+func (s *Store) saveProfile(v *ProfileView, routingOnly bool, expected *string) error {
 	if !validName(v.Name) {
 		return errors.New("profile name must be lowercase letters, digits or hyphens (max 40)")
 	}
@@ -273,6 +326,49 @@ func (s *Store) SaveProfile(v *ProfileView) error {
 	if s.priv == nil {
 		return errors.New("no signing key yet — generate or import one first")
 	}
+	if expected != nil {
+		current, err := s.currentRevisionLocked(v.Name)
+		if err != nil {
+			return err
+		}
+		if current != *expected {
+			return ErrProfileConflict
+		}
+	}
+	profile := *v
+	if routingOnly {
+		// Ignore the caller's migration entirely, including a forged new one.
+		profile.Migrate = nil
+		mb, err := os.ReadFile(s.migrateYamlPath(v.Name))
+		if err == nil {
+			var fm feedMigrate
+			if err := yaml.Unmarshal(mb, &fm); err != nil {
+				return fmt.Errorf("read existing migration: %w", err)
+			}
+			profile.Migrate = &MigrateView{ConfigURL: fm.ConfigURL, Merge: fm.Merge, PubKey: fm.PubKey,
+				UpdateEndpoint: fm.UpdateEndpoint, UpdateChannel: fm.UpdateChannel, UpdateMode: fm.UpdateMode}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	// Complete validation and marshaling before publishing either signed file.
+	var migrateBody []byte
+	if !profile.Migrate.empty() {
+		if err := validateMigrate(profile.Migrate); err != nil {
+			return err
+		}
+		migrateBody, err = yaml.Marshal(feedMigrate{
+			ConfigURL:      strings.TrimSpace(profile.Migrate.ConfigURL),
+			Merge:          strings.TrimSpace(profile.Migrate.Merge),
+			PubKey:         strings.TrimSpace(profile.Migrate.PubKey),
+			UpdateEndpoint: strings.TrimSpace(profile.Migrate.UpdateEndpoint),
+			UpdateChannel:  strings.TrimSpace(profile.Migrate.UpdateChannel),
+			UpdateMode:     strings.TrimSpace(profile.Migrate.UpdateMode),
+		})
+		if err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(s.profileDir(v.Name), 0o700); err != nil {
 		return err
 	}
@@ -283,29 +379,20 @@ func (s *Store) SaveProfile(v *ProfileView) error {
 		return err
 	}
 	// Migration sidecar: write + sign when set, remove when cleared.
-	if v.Migrate.empty() {
+	if profile.Migrate.empty() {
 		_ = os.Remove(s.migrateYamlPath(v.Name))
 		_ = os.Remove(s.migrateSigPath(v.Name))
+		v.Revision = profileRevision(body, nil)
 		return nil
 	}
-	if err := validateMigrate(v.Migrate); err != nil {
+	if err := os.WriteFile(s.migrateYamlPath(v.Name), migrateBody, 0o600); err != nil {
 		return err
 	}
-	mb, err := yaml.Marshal(feedMigrate{
-		ConfigURL:      strings.TrimSpace(v.Migrate.ConfigURL),
-		Merge:          strings.TrimSpace(v.Migrate.Merge),
-		PubKey:         strings.TrimSpace(v.Migrate.PubKey),
-		UpdateEndpoint: strings.TrimSpace(v.Migrate.UpdateEndpoint),
-		UpdateChannel:  strings.TrimSpace(v.Migrate.UpdateChannel),
-		UpdateMode:     strings.TrimSpace(v.Migrate.UpdateMode),
-	})
-	if err != nil {
+	if err := os.WriteFile(s.migrateSigPath(v.Name), s.signLocked(migrateBody), 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.migrateYamlPath(v.Name), mb, 0o600); err != nil {
-		return err
-	}
-	return os.WriteFile(s.migrateSigPath(v.Name), s.signLocked(mb), 0o600)
+	v.Revision = profileRevision(body, migrateBody)
+	return nil
 }
 
 // validateMigrate checks operator-authored migration fields.
@@ -342,6 +429,22 @@ func (s *Store) DeleteProfile(name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return os.RemoveAll(s.profileDir(name))
+}
+
+// DeleteRoutingProfile refuses to erase a profile whose migration is protected
+// from operator edits. The check and deletion share the Store write lock.
+func (s *Store) DeleteRoutingProfile(name string) error {
+	if !validName(name) {
+		return errors.New("invalid profile name")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(s.migrateYamlPath(name)); err == nil {
+		return errors.New("administrator role required to delete a profile with migration")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return os.RemoveAll(s.profileDir(name))
 }
 

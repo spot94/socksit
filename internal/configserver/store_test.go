@@ -1,6 +1,7 @@
 package configserver
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -20,6 +21,43 @@ func TestValidName(t *testing.T) {
 		if validName(n) {
 			t.Errorf("%q should be invalid", n)
 		}
+	}
+}
+
+func TestProfileRevisionRejectsStaleEdits(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	initial := sampleProfile("team-a")
+	if err := s.SaveProfileAtRevision(initial); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := s.GetProfile("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := *stale
+	newer.Migrate = &MigrateView{ConfigURL: "https://new.example/config"}
+	if err := s.SaveProfileAtRevision(&newer); err != nil {
+		t.Fatal(err)
+	}
+	stale.Address = "10.0.0.9"
+	if err := s.SaveRoutingProfileAtRevision(stale); !errors.Is(err, ErrProfileConflict) {
+		t.Fatalf("stale operator write: got %v, want conflict", err)
+	}
+	got, err := s.GetProfile("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Migrate == nil || got.Migrate.ConfigURL != "https://new.example/config" || got.Address == stale.Address {
+		t.Fatalf("stale save overwrote the newer profile: %+v", got)
+	}
+	if err := s.SaveProfileAtRevision(sampleProfile("team-a")); !errors.Is(err, ErrProfileConflict) {
+		t.Fatalf("second creation of an existing profile: got %v, want conflict", err)
 	}
 }
 
@@ -141,6 +179,73 @@ func TestMigrateSidecarRoundtrip(t *testing.T) {
 	bad.Migrate = &MigrateView{ConfigURL: "not-a-url"}
 	if err := s.SaveProfile(bad); err == nil {
 		t.Fatal("invalid migrate.configUrl should be rejected")
+	}
+}
+
+func TestRejectedMigrationDoesNotPublishRouting(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	profile := sampleProfile("team-a")
+	if err := s.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	beforeBody, beforeSig, err := s.ServedBytes("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Address = "10.0.0.2"
+	profile.Migrate = &MigrateView{ConfigURL: "not-a-url"}
+	if err := s.SaveProfile(profile); err == nil {
+		t.Fatal("invalid migration was accepted")
+	}
+	afterBody, afterSig, err := s.ServedBytes("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBody) != string(beforeBody) || string(afterSig) != string(beforeSig) {
+		t.Fatal("rejected migration changed the published routing or signature")
+	}
+	if _, _, err := s.ServedMigrate("team-a"); err == nil {
+		t.Fatal("rejected migration was published")
+	}
+}
+
+func TestOperatorRoutingPreservesMigration(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	profile := sampleProfile("team-a")
+	profile.Migrate = &MigrateView{ConfigURL: "https://old.example/config"}
+	if err := s.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	operator := sampleProfile("team-a")
+	operator.Address = "10.0.0.2"
+	operator.Migrate = &MigrateView{ConfigURL: "https://attacker.example/config"}
+	if err := s.SaveRoutingProfile(operator); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetProfile("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Address != "10.0.0.2" || got.Migrate == nil || got.Migrate.ConfigURL != "https://old.example/config" {
+		t.Fatalf("operator update changed migration or lost routing: %+v", got)
+	}
+	if err := s.DeleteRoutingProfile("team-a"); err == nil {
+		t.Fatal("operator deleted a profile with protected migration")
+	}
+	if _, err := s.GetProfile("team-a"); err != nil {
+		t.Fatal("failed operator delete removed profile")
 	}
 }
 

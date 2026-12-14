@@ -1,11 +1,29 @@
 package configserver
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+type gatedBody struct {
+	reader  io.Reader
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *gatedBody) Read(p []byte) (int, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.reader.Read(p)
+}
 
 func TestRequireAdminBlocksOperator(t *testing.T) {
 	a, err := NewAuth(t.TempDir(), false, time.Minute, "a-good-password")
@@ -26,6 +44,66 @@ func TestRequireAdminBlocksOperator(t *testing.T) {
 		if rec.Code != c.want {
 			t.Errorf("token role gate: got %d, want %d", rec.Code, c.want)
 		}
+	}
+}
+
+func TestOperatorCannotGainMigrationRightsAfterLogout(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GenerateKey(); err != nil {
+		t.Fatal(err)
+	}
+	profile := sampleProfile("team-a")
+	profile.Migrate = &MigrateView{ConfigURL: "https://old.example/config"}
+	if err := store.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuth(dir, false, time.Minute, "a-good-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ldap, err := NewLDAP(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, auth, NewAudit(dir), ldap)
+	token, csrf := auth.StartSession("192.0.2.1", RoleOperator, "Operator", "ldap")
+	input := `{"revision":"` + profile.Revision + `","address":"10.0.0.2","port":1080,"mode":"allowlist","apps":["chrome.exe"],"migrate":{"configUrl":"https://attacker.example/config"}}`
+	gate := &gatedBody{reader: strings.NewReader(input), entered: make(chan struct{}), release: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "/api/profiles/team-a", gate)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		srv.Handler().ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-gate.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("save never reached the request body")
+	}
+	auth.Logout(req)
+	close(gate.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("save did not finish after logout")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("already-authorized operator request should retain its role, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := store.GetProfile("team-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Migrate == nil || got.Migrate.ConfigURL != "https://old.example/config" {
+		t.Fatalf("operator changed migration after logout: %+v", got.Migrate)
 	}
 }
 
