@@ -364,13 +364,17 @@ func migrateURLFrom(u string) string {
 }
 
 // fetchMigrate best-effort loads and verifies the migrate sidecar. A missing
-// sidecar (404) means "no migration". A present-but-unverifiable sidecar is
-// ignored (never applied) rather than failing the whole config fetch.
+// sidecar (404) means "no migration" and is not logged: it is the normal state
+// of a profile, seen on every refresh. A present-but-unverifiable sidecar is
+// ignored (never applied) rather than failing the whole config fetch, and that
+// is logged, as is a server that could not answer.
 func (r *Runtime) fetchMigrate(ctx context.Context, client *http.Client, cfg *config.Config) (migrateInstr, bool) {
 	migURL := migrateURLFrom(cfg.ConfigSource.URL)
 	body, err := fetchSignedBytes(ctx, client, migURL, cfg.ConfigSource.PubKey, 64<<10, 8<<10)
 	if err != nil {
-		r.logf("WARN", "config: migrate sidecar unavailable or unverifiable — ignoring: %v", err)
+		if !sidecarAbsent(err, migURL) {
+			r.logf("WARN", "config: migrate sidecar unavailable or unverifiable — ignoring: %v", err)
+		}
 		return migrateInstr{}, false
 	}
 	var m migrateInstr
@@ -378,6 +382,14 @@ func (r *Runtime) fetchMigrate(ctx context.Context, client *http.Client, cfg *co
 		return migrateInstr{}, false
 	}
 	return m, true
+}
+
+// sidecarAbsent reports whether err is the server saying that migURL itself does
+// not exist. A 404 for the signature of a sidecar that IS there is a different
+// thing — a sidecar nobody signed — and does not count.
+func sidecarAbsent(err error, migURL string) bool {
+	var se *httpStatusError
+	return errors.As(err, &se) && se.Code == http.StatusNotFound && se.URL == migURL
 }
 
 // applyMigrate applies a verified migration to c: config_source.url and update.*
@@ -405,6 +417,16 @@ func applyMigrate(c *config.Config, m migrateInstr, local *config.Config) {
 		c.ConfigSource.PendingPubKey = pk
 	}
 }
+
+// httpStatusError is a response that came back with a status other than 200. It
+// is a type so that a caller can tell "the server says there is no such file"
+// from every other way a GET can fail.
+type httpStatusError struct {
+	URL  string
+	Code int
+}
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("GET %s: HTTP %d", e.URL, e.Code) }
 
 func httpGetBytes(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
 	body, _, err := httpGetBytesWithSignature(ctx, client, url, limit)
@@ -451,7 +473,7 @@ func httpGetBytesWithSignature(ctx context.Context, client *http.Client, url str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
+		return nil, "", &httpStatusError{URL: url, Code: resp.StatusCode}
 	}
 	sig := resp.Header.Get("X-SocksIt-Signature")
 	if len(sig) > 1024 {
