@@ -419,33 +419,56 @@ func (a *app) saveConfig(in saveInput) result {
 	}
 
 	savedToFile := false
-	if resp, err := ipc.Call(a.pipe, ipc.Request{Op: ipc.OpSetConfig, Args: map[string]string{"yaml": string(b)}}, callTimeout); err != nil || !resp.OK {
+	resp, callErr := ipc.Call(a.pipe, ipc.Request{Op: ipc.OpSetConfig, Args: map[string]string{"yaml": string(b)}}, callTimeout)
+	if callErr != nil {
 		if werr := os.WriteFile(a.configPath, b, 0o600); werr != nil {
-			return result{false, a.tr("service is not running, and the config file could not be written: ",
-				"служба не запущена, и не удалось записать файл конфигурации: ") + werr.Error()}
+			return result{false, a.tr("The service did not respond, and the config file could not be written: ",
+				"Служба не ответила, и не удалось записать файл конфигурации: ") + werr.Error()}
 		}
 		savedToFile = true
+	} else if !resp.OK {
+		return result{false, a.tr("The service rejected the configuration: ", "Служба отклонила конфигурацию: ") + resp.Error}
 	}
 
 	credMsg := ""
+	credErr := ""
+	credFailed := false
 	switch {
 	case !in.Auth:
-		// Authentication off → clear stored credentials (a no-op server-side if
-		// none). Best effort: like setting them, it silently needs a running service.
-		_, _ = ipc.Call(a.pipe, ipc.Request{Op: ipc.OpSetCreds, Args: map[string]string{"user": "", "pass": ""}}, callTimeout)
+		// Authentication off → clear stored credentials. A failed clear must be
+		// visible: the old secret may otherwise still be used by the service.
+		r, err := ipc.Call(a.pipe, ipc.Request{Op: ipc.OpSetCreds, Args: map[string]string{"user": "", "pass": ""}}, callTimeout)
+		if err != nil {
+			credFailed = true
+			credErr = err.Error()
+		} else if !r.OK {
+			credFailed = true
+			credErr = r.Error
+		}
 	case strings.TrimSpace(in.Username) != "" || in.Password != "":
 		if r, err := ipc.Call(a.pipe, ipc.Request{Op: ipc.OpSetCreds, Args: map[string]string{"user": strings.TrimSpace(in.Username), "pass": in.Password}}, callTimeout); err != nil || !r.OK {
-			credMsg = a.tr(" Credentials need a running service — start it, then re-enter them.",
-				" Для учётных данных нужна работающая служба — запустите её и введите заново.")
+			credFailed = true
+			if err != nil {
+				credErr = err.Error()
+			} else {
+				credErr = r.Error
+			}
 		} else {
 			credMsg = a.tr(" Credentials updated.", " Учётные данные обновлены.")
 		}
 	}
-	if savedToFile {
-		return result{true, a.tr("Saved to file — the service is not running, so it will apply on start.",
-			"Сохранено в файл — служба не запущена, применится при старте.") + credMsg}
+	if credFailed {
+		prefix := a.tr("Configuration saved, but credentials were not changed: ", "Конфигурация сохранена, но учётные данные не изменены: ")
+		if savedToFile {
+			prefix = a.tr("Configuration saved to file, but credentials were not changed: ", "Конфигурация сохранена в файл, но учётные данные не изменены: ")
+		}
+		return result{false, prefix + credErr}
 	}
-	return result{true, a.tr("Saved and applied.", "Сохранено и применено.") + credMsg}
+	if savedToFile {
+		return result{true, a.tr("Saved to file because the service did not respond; restart or reload the service to apply it.",
+			"Сохранено в файл, поскольку служба не ответила; перезапустите службу или перезагрузите конфигурацию для применения.") + credMsg}
+	}
+	return result{true, a.tr("Saved; the service is validating and applying the change.", "Сохранено; служба проверяет и применяет изменение.") + credMsg}
 }
 
 func (a *app) toggleProxying(on bool) result {
