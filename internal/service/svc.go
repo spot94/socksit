@@ -55,7 +55,9 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 				return false, 0
 			}
 		case <-errc:
-			// Runtime exited on its own (fatal, e.g. crash-loop breaker).
+			// Runtime gave up on its own (it could not start, or an engine would not
+			// stop). The non-zero exit code is what makes the SCM apply the recovery
+			// policy and start a fresh process — see ensureRecovery.
 			return false, 1
 		}
 	}

@@ -59,6 +59,13 @@ type Runtime struct {
 
 	underSCM bool // started by the SCM (set by Run in svc.go): the installed service is ours to configure
 
+	// Test seams for superviseLoop, both unset in production. runEngine stands in
+	// for the supervisor's Run, so a test can play an engine that is slow to stop
+	// or never does; stopTimeout shortens engineStopTimeout so such a test does
+	// not wait out the real bound.
+	runEngine   func(ctx context.Context, sup *engine.Supervisor) error
+	stopTimeout time.Duration
+
 	enabled      atomic.Bool
 	sup          atomic.Pointer[engine.Supervisor]
 	restartCh    chan struct{}
@@ -217,6 +224,11 @@ func (r *Runtime) superviseControlPipe(ctx context.Context, srv *ipc.Server) {
 // superviseLoop (re)generates the engine config and supervises it, restarting
 // on reload/heal signals and honoring the enabled flag.
 func (r *Runtime) superviseLoop(ctx context.Context) error {
+	// stuck is the previous engine's exit signal when that engine was cancelled
+	// but had not gone by the time we stopped waiting for it. Nothing past the
+	// check below runs while it is set: route selection is wrong with the old TUN
+	// still up, and a second engine must never start against it.
+	var stuck <-chan struct{}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -229,6 +241,16 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 			case <-r.restartCh:
 				continue
 			}
+		}
+		if stuck != nil {
+			// A slow teardown usually finishes during the pause or the first wait;
+			// this is its second and last chance. Returning ends the process, which
+			// closes the engine's job object and kills it for certain, and the SCM
+			// then starts a clean service (see ensureRecovery).
+			if !r.awaitEngineStop(stuck) {
+				return errors.New("engine did not stop; refusing to start a second TUN")
+			}
+			stuck = nil
 		}
 
 		cfg, err := r.effectiveConfig()
@@ -287,7 +309,7 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 
 		childCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
-		go func() { _ = sup.Run(childCtx); close(done) }()
+		go func() { _ = r.startEngine(childCtx, sup); close(done) }()
 
 	supervising:
 		for {
@@ -306,7 +328,12 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 					continue supervising
 				}
 				cancel()
-				r.awaitEngineStop(done)
+				if !r.awaitEngineStop(done) {
+					// Not a reason to give up on the whole service yet. A pause starts
+					// nothing, so there is no second TUN to refuse; a reload gets one
+					// more wait at the top of the loop before the process is ended.
+					stuck = done
+				}
 				r.sup.Store(nil)
 				break supervising // regenerate with the checked config, or idle if paused
 			case <-done:
@@ -368,20 +395,32 @@ func (r *Runtime) preflightConfig() error {
 	return nil
 }
 
-// engineStopTimeout bounds how long superviseLoop waits for the engine to stop
-// after cancelling it. The supervisor force-kills the child on cancel, so this is
-// a backstop: if the engine is somehow unkillable we log and move on instead of
-// wedging shutdown/restart forever (the OS reaps it via the job's kill-on-close
-// when the service process exits).
+// engineStopTimeout bounds one wait for the engine to stop after cancelling it.
+// superviseLoop waits twice before a start (see stuck there); if the engine is
+// still up after that, the runtime ends rather than starting a second engine
+// against the same TUN. On service exit the job closes with it.
 const engineStopTimeout = 8 * time.Second
 
-// awaitEngineStop waits for the supervisor goroutine to finish, bounded so a stuck
-// child can never block the loop indefinitely.
-func (r *Runtime) awaitEngineStop(done <-chan struct{}) {
+// startEngine runs one engine until ctx is cancelled and the engine has gone.
+func (r *Runtime) startEngine(ctx context.Context, sup *engine.Supervisor) error {
+	if r.runEngine != nil {
+		return r.runEngine(ctx, sup)
+	}
+	return sup.Run(ctx)
+}
+
+// awaitEngineStop waits for the supervisor goroutine to finish with a bound.
+func (r *Runtime) awaitEngineStop(done <-chan struct{}) bool {
+	timeout := engineStopTimeout
+	if r.stopTimeout > 0 {
+		timeout = r.stopTimeout
+	}
 	select {
 	case <-done:
-	case <-time.After(engineStopTimeout):
-		r.logf("ERROR", "engine did not stop within %s after cancel — continuing without blocking", engineStopTimeout)
+		return true
+	case <-time.After(timeout):
+		r.logf("ERROR", "engine did not stop within %s after cancel", timeout)
+		return false
 	}
 }
 
