@@ -113,6 +113,26 @@ type keeperRig struct {
 	clock     time.Time
 	refuseAll bool     // every engine refuses the config: the config is what is wrong
 	checked   []string // which file each config check ran against
+	silent    int      // how many times more the live engine gives no answer
+	looks     int      // how many times the live engine was asked
+}
+
+// inspect is fakeInspect, except that the live engine can be made to give no
+// answer for a while — a file an antivirus is holding.
+func (rig *keeperRig) inspect(ctx context.Context, path string) enginedl.Info {
+	if path == rig.k.live {
+		rig.mu.Lock()
+		rig.looks++
+		silent := rig.silent > 0
+		if silent {
+			rig.silent--
+		}
+		rig.mu.Unlock()
+		if silent {
+			return enginedl.Info{Kind: enginedl.Broken}
+		}
+	}
+	return fakeInspect(ctx, path)
 }
 
 // newKeeperRig builds a keeper that manages the engine, as the installed service
@@ -133,8 +153,8 @@ func newKeeperRig(t *testing.T, live string) *keeperRig {
 		dataDir: rig.r.DataDir,
 		app:     rig.r.Version,
 		manage:  true,
-		inspect: fakeInspect,
 		check:   rig.check,
+		inspect: rig.inspect,
 		healthy: func(*engine.Supervisor) bool { return true },
 		logf:    rig.r.logf,
 		audit: func(action, object string) {
@@ -152,6 +172,7 @@ func newKeeperRig(t *testing.T, live string) *keeperRig {
 		retryMax:   40 * time.Millisecond,
 		recheck:    10 * time.Millisecond,
 		trial:      30 * time.Millisecond,
+		lookAgain:  time.Millisecond,
 	}
 	rig.r.keeper = rig.k
 	if live != "" {
@@ -449,6 +470,45 @@ func TestUnusableNewEngineIsRolledBackOnStart(t *testing.T) {
 	rig.want(fakeOld, "", "")
 	if !strings.Contains(rig.audited(), "rolled back the engine") {
 		t.Errorf("audit: %q", rig.audited())
+	}
+}
+
+// A new engine that does not answer once is not a broken engine: executables
+// that were just written or renamed are what an antivirus picks up. Rolling a
+// good engine back on that would cost a day on the old one.
+func TestEngineThatIsSlowToAnswerIsNotRolledBack(t *testing.T) {
+	rig := newKeeperRig(t, fakePinned)
+	rig.put(rig.k.backup(), fakeOld)
+	rig.silent = engineLooks - 1
+
+	if v := rig.settle(); v != "" {
+		t.Errorf("config is to be generated for %q, want the pinned engine", v)
+	}
+	rig.want(fakePinned, "", fakeOld)
+	if rig.audited() != "" {
+		t.Errorf("something was audited: %q", rig.audited())
+	}
+	if rig.looks != engineLooks {
+		t.Errorf("the engine was asked %d times, want %d", rig.looks, engineLooks)
+	}
+}
+
+// The engine that was just moved into place is not asked again at that moment:
+// its verdict was reached under the staging name, on the same bytes.
+func TestEngineJustMovedIntoPlaceIsNotAskedAgain(t *testing.T) {
+	rig := newKeeperRig(t, fakeOld)
+	rig.settle()
+	rig.put(rig.k.staged(), fakePinned)
+	rig.mu.Lock()
+	rig.looks, rig.silent = 0, 100 // from here on the live file answers nobody
+	rig.mu.Unlock()
+
+	if v := rig.settle(); v != "" {
+		t.Errorf("config is to be generated for %q, want the pinned engine", v)
+	}
+	rig.want(fakePinned, "", fakeOld)
+	if strings.Contains(rig.audited(), "rolled back") {
+		t.Errorf("a good engine was rolled back: %q", rig.audited())
 	}
 }
 

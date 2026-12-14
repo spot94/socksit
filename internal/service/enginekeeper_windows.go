@@ -54,7 +54,12 @@ const (
 	engineFetchTimeout  = 15 * time.Minute // one attempt, all sources together
 	engineTrial         = 2 * time.Minute  // how long a new engine must run before the old one is dropped
 	engineRejectFor     = 24 * time.Hour   // how long a rolled-back engine is left alone
+	engineLookAgain     = time.Second      // pause before asking an engine that would not answer once more
 )
+
+// engineLooks is how many times an engine that does not answer is asked before
+// it is taken to be unusable.
+const engineLooks = 3
 
 // engineKeeper decides which engine file the service runs. All of its methods
 // are safe to call from any goroutine; the ones that move files (settle,
@@ -73,7 +78,7 @@ type engineKeeper struct {
 	audit   func(action, object string)
 	now     func() time.Time
 
-	fetchAfter, retryMin, retryMax, recheck, trial time.Duration
+	fetchAfter, retryMin, retryMax, recheck, trial, lookAgain time.Duration
 
 	mu      sync.Mutex
 	seen    map[string]seenEngine // verdicts by path, good while the file is unchanged
@@ -130,6 +135,7 @@ func (r *Runtime) engines() *engineKeeper {
 			retryMax:   engineFetchRetryMax,
 			recheck:    engineRecheck,
 			trial:      engineTrial,
+			lookAgain:  engineLookAgain,
 		}
 	})
 	return r.keeper
@@ -173,6 +179,33 @@ func (k *engineKeeper) look(path string) enginedl.Info {
 
 func (k *engineKeeper) forget() { k.seen = nil }
 
+// remember records a verdict reached some other way than by looking — for a file
+// that was just renamed into place, the verdict it had under its old name.
+func (k *engineKeeper) remember(path string, info enginedl.Info) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if k.seen == nil {
+		k.seen = map[string]seenEngine{}
+	}
+	k.seen[path] = seenEngine{size: fi.Size(), mod: fi.ModTime(), info: info}
+}
+
+// lookHard is look for a decision that costs something if it is wrong: taking
+// the tunnel down, or rolling an engine back for a day. A file that is there but
+// does not answer may be in an antivirus's hands for a moment — a freshly
+// written or renamed executable is exactly what gets scanned — so it is asked a
+// few times before it is called unusable.
+func (k *engineKeeper) lookHard(path string) enginedl.Info {
+	info := k.look(path)
+	for i := 1; i < engineLooks && info.Kind == enginedl.Broken; i++ {
+		time.Sleep(k.lookAgain)
+		info = k.look(path)
+	}
+	return info
+}
+
 // accepts reports whether the engine at path takes cfg, generated in the shape
 // that engine understands.
 func (k *engineKeeper) accepts(path string, info enginedl.Info, cfg *config.Config) error {
@@ -194,7 +227,7 @@ func (k *engineKeeper) settle(cfg *config.Config) (version string, err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	live := k.look(k.live)
+	live := k.lookHard(k.live)
 	if k.manage {
 		live = k.adoptStaged(live, cfg)
 		if !engineUsable(live) && fileExists(k.backup()) {
@@ -273,9 +306,13 @@ func (k *engineKeeper) adoptStaged(live enginedl.Info, cfg *config.Config) engin
 		}
 		k.forget()
 		k.logf("ERROR", "engine: could not move sing-box %s into place (trying again at the next restart): %v", enginedl.Version, err)
-		return k.look(k.live)
+		return k.lookHard(k.live)
 	}
+	// The same bytes under another name: the verdict moves with them. Asking the
+	// file again right after the rename is when an antivirus is most likely to be
+	// holding it, and a wrong "unusable" here would roll back a good engine.
 	k.forget()
+	k.remember(k.live, next)
 
 	from := "no usable engine"
 	if kept {
@@ -285,7 +322,7 @@ func (k *engineKeeper) adoptStaged(live enginedl.Info, cfg *config.Config) engin
 		k.logf("INFO", "engine: installed sing-box %s at %s", enginedl.Version, k.live)
 	}
 	k.audit("replaced the engine", fmt.Sprintf("%s → sing-box %s (%s)", from, enginedl.Version, k.live))
-	return k.look(k.live)
+	return next
 }
 
 // restore puts the previous engine back and leaves the pinned one alone for a
@@ -293,11 +330,11 @@ func (k *engineKeeper) adoptStaged(live enginedl.Info, cfg *config.Config) engin
 func (k *engineKeeper) restore(reason string) enginedl.Info {
 	if err := renameWithRetry(k.backup(), k.live); err != nil {
 		k.logf("ERROR", "engine: could not put the previous engine back from %s: %v", k.backup(), err)
-		return k.look(k.live)
+		return k.lookHard(k.live)
 	}
 	k.forget()
 	k.bar(reason)
-	back := k.look(k.live)
+	back := k.lookHard(k.live)
 	k.logf("ERROR", "engine: rolled back from sing-box %s to %s — %s. It will be tried again within %s, or after the next SocksIt update", enginedl.Version, back.Version, reason, engineRejectFor)
 	k.audit("rolled back the engine", fmt.Sprintf("sing-box %s → %s (%s): %s", enginedl.Version, back.Version, k.live, reason))
 	return back
