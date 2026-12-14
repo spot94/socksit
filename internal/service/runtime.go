@@ -7,8 +7,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -274,26 +276,83 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 		done := make(chan struct{})
 		go func() { _ = sup.Run(childCtx); close(done) }()
 
-		select {
-		case <-ctx.Done():
-			cancel()
-			r.awaitEngineStop(done)
-			r.sup.Store(nil)
-			return ctx.Err()
-		case <-r.restartCh:
-			cancel()
-			r.awaitEngineStop(done)
-			r.sup.Store(nil)
-			// loop: regenerate with the new config / after the network change
-		case <-done:
-			// Supervisor gave up (crash-loop). Wait for a restart signal.
-			cancel()
-			r.sup.Store(nil)
-			if !r.waitRestart(ctx) {
+	supervising:
+		for {
+			select {
+			case <-ctx.Done():
+				cancel()
+				r.awaitEngineStop(done)
+				r.sup.Store(nil)
 				return ctx.Err()
+			case <-r.restartCh:
+				// A bad YAML edit or a failed sing-box check must leave the running
+				// tunnel alone; a pause must not (see reloadGate). Decide before
+				// cancelling the current supervisor.
+				if err := r.reloadGate(); err != nil {
+					r.logf("ERROR", "reload rejected; keeping the running engine: %v", err)
+					continue supervising
+				}
+				cancel()
+				r.awaitEngineStop(done)
+				r.sup.Store(nil)
+				break supervising // regenerate with the checked config, or idle if paused
+			case <-done:
+				// Supervisor gave up (crash-loop). Wait for a restart signal.
+				cancel()
+				r.sup.Store(nil)
+				if !r.waitRestart(ctx) {
+					return ctx.Err()
+				}
+				break supervising
 			}
 		}
 	}
+}
+
+// reloadGate decides whether a restart signal may take the running engine down.
+// A reload is gated on the candidate: a config that cannot replace the running
+// one must not cost the user a working tunnel. A pause is not. Turning proxying
+// off is a request to drop the tunnel, and a broken file on disk is no reason to
+// keep proxying behind a status that says "disabled".
+func (r *Runtime) reloadGate() error {
+	if !r.enabled.Load() {
+		return nil
+	}
+	return r.preflightConfig()
+}
+
+// preflightConfig checks the candidate while the current engine still runs.
+// Final egress selection still happens after stopping the old TUN because the
+// active TUN changes Windows route choice, but schema/check failures are caught
+// without interrupting a working tunnel.
+func (r *Runtime) preflightConfig() error {
+	before, err := os.ReadFile(r.configPath())
+	if err != nil {
+		return err
+	}
+	cfg, err := r.effectiveConfig()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.Proxy.Address) == "" {
+		return errors.New("proxy address is empty")
+	}
+	cfg.CachePath = filepath.Join(r.DataDir, "cache.db")
+	js, err := singbox.GenerateJSON(cfg)
+	if err != nil {
+		return err
+	}
+	if err := singbox.CheckBytesInDir(r.EnginePath, js, r.DataDir); err != nil {
+		return err
+	}
+	after, err := os.ReadFile(r.configPath())
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(before, after) {
+		return errors.New("configuration changed during validation; retrying the newest change")
+	}
+	return nil
 }
 
 // engineStopTimeout bounds how long superviseLoop waits for the engine to stop
