@@ -712,6 +712,20 @@ func (r *Runtime) SetCredentials(user, pass string) error {
 		}
 		return nil
 	}
+	// The panel deliberately leaves stored values blank when opening Settings.
+	// A user changing just one field must keep the other half of the pair.
+	if user == "" || pass == "" {
+		oldUser, oldPass, ok := r.loadCreds()
+		if !ok || oldUser == "" || oldPass == "" {
+			return errors.New("proxy: enter both username and password when setting credentials for the first time")
+		}
+		if user == "" {
+			user = oldUser
+		}
+		if pass == "" {
+			pass = oldPass
+		}
+	}
 	b, _ := json.Marshal(creds{User: user, Pass: pass})
 	if err := secretStore().SaveTo(r.credsPath(), string(b)); err != nil {
 		return err
