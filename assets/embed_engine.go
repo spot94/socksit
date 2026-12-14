@@ -8,9 +8,15 @@
 package assets
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+
+	"socksit/internal/enginedl"
 )
 
 //go:embed bin/sing-box.exe
@@ -19,22 +25,52 @@ var singBox []byte
 // Embedded reports whether the engine is compiled into this binary.
 func Embedded() bool { return true }
 
-// Extract writes the embedded engine into dir and returns the sing-box path.
-// It is idempotent: an already-extracted file of the same size is left as is.
+// Extract writes the pinned engine into dir. Size alone cannot authenticate an
+// existing executable: compare its full hash before deciding to reuse it.
 func Extract(dir string) (string, error) {
+	if err := verifyHash(singBox, enginedl.SHA256); err != nil {
+		return "", fmt.Errorf("embedded sing-box: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	engine := filepath.Join(dir, "sing-box.exe")
-	if err := writeIfChanged(engine, singBox); err != nil {
+	if err := writeIfChanged(engine, singBox, enginedl.SHA256); err != nil {
 		return "", err
 	}
 	return engine, nil
 }
 
-func writeIfChanged(path string, data []byte) error {
-	if fi, err := os.Stat(path); err == nil && fi.Size() == int64(len(data)) {
+func verifyHash(data []byte, expected string) error {
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != expected {
+		return errors.New("SHA-256 mismatch")
+	}
+	return nil
+}
+
+func writeIfChanged(path string, data []byte, expected string) error {
+	if existing, err := os.ReadFile(path); err == nil && verifyHash(existing, expected) == nil {
 		return nil
 	}
-	return os.WriteFile(path, data, 0o755)
+	f, err := os.CreateTemp(filepath.Dir(path), ".sing-box-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return nil
 }

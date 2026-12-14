@@ -17,7 +17,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version # override the pinned version if set
+    [string]$Version, # override the pinned version if set
+    [string]$ExpectedSHA256 # required when overriding the pinned version
 )
 $ErrorActionPreference = 'Stop'
 
@@ -32,6 +33,20 @@ if (-not $Version) {
     $Version = ($line -split '=', 2)[1].Trim()
 }
 if (-not $Version) { throw "could not determine sing-box version" }
+
+# The runtime downloader pins this exact upstream executable. Keep the build
+# input on the same trust anchor before copying it into a release artifact.
+$pinSource = Join-Path $root 'internal/enginedl/enginedl.go'
+$pinnedVersion = (Get-Content $verFile | Where-Object { $_ -match '^SINGBOX_VERSION=' } | Select-Object -First 1) -replace '^SINGBOX_VERSION=', ''
+if (-not $ExpectedSHA256) {
+    if ($Version -ne $pinnedVersion.Trim()) {
+        throw 'An overridden -Version requires -ExpectedSHA256 for that executable.'
+    }
+    $pin = Select-String -Path $pinSource -Pattern '^\s*SHA256\s*=\s*"([a-fA-F0-9]{64})"' | Select-Object -First 1
+    if (-not $pin) { throw "Pinned engine SHA256 was not found in $pinSource" }
+    $ExpectedSHA256 = $pin.Matches[0].Groups[1].Value
+}
+if ($ExpectedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'ExpectedSHA256 must be a 64-character hex digest' }
 
 $asset = "sing-box-$Version-windows-amd64"
 $url   = "https://github.com/SagerNet/sing-box/releases/download/v$Version/$asset.zip"
@@ -49,6 +64,10 @@ Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
 $exe = Get-ChildItem -Path $tmp -Recurse -Filter 'sing-box.exe' | Select-Object -First 1
 if (-not $exe) { throw "sing-box.exe not found in the downloaded archive" }
+$actualSHA256 = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+if ($actualSHA256 -ne $ExpectedSHA256) {
+    throw "sing-box.exe SHA256 mismatch: expected $ExpectedSHA256, got $actualSHA256"
+}
 Copy-Item $exe.FullName (Join-Path $binDir 'sing-box.exe') -Force
 
 $lic = Get-ChildItem -Path $tmp -Recurse -Include 'LICENSE','LICENSE.*' | Select-Object -First 1

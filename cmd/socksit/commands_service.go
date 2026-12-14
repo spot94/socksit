@@ -118,7 +118,10 @@ func cmdStatus(path string, args []string) error {
 // cmdService is the SCM entrypoint registered by Install ("<exe> service"). Under
 // the SCM it runs as a service; from an elevated console it runs interactively.
 func cmdService(path string, args []string) error {
-	rt := buildRuntime()
+	rt, err := buildRuntime()
+	if err != nil {
+		return err
+	}
 	isSvc, err := svc.IsWindowsService()
 	if err != nil {
 		return err
@@ -131,7 +134,11 @@ func cmdService(path string, args []string) error {
 
 // cmdRun runs the datapath interactively for development.
 func cmdRun(path string, args []string) error {
-	return service.RunInteractive(buildRuntime())
+	rt, err := buildRuntime()
+	if err != nil {
+		return err
+	}
+	return service.RunInteractive(rt)
 }
 
 // cmdUpdateRestart is the detached helper spawned by the service to apply an

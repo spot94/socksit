@@ -45,7 +45,11 @@ func main() {
 // as a service, otherwise open the interactive control panel (double-click / terminal).
 func runNoArgs() {
 	if isSvc, _ := svc.IsWindowsService(); isSvc {
-		if err := service.Run(buildRuntime()); err != nil {
+		rt, err := buildRuntime()
+		if err != nil {
+			fatal(err)
+		}
+		if err := service.Run(rt); err != nil {
 			fatal(err)
 		}
 		return
@@ -57,7 +61,7 @@ func runNoArgs() {
 }
 
 // buildRuntime assembles the service Runtime from the environment.
-func buildRuntime() *service.Runtime {
+func buildRuntime() (*service.Runtime, error) {
 	actor := "local"
 	if u, err := user.Current(); err == nil {
 		actor = u.Username
@@ -67,9 +71,11 @@ func buildRuntime() *service.Runtime {
 	// Release builds (-tags embed_engine) carry the engine inside the binary;
 	// extract it next to the data dir and prefer that copy.
 	if assets.Embedded() {
-		if p, err := assets.Extract(filepath.Join(dataDir, "bin")); err == nil {
-			enginePath = p
+		p, err := assets.Extract(filepath.Join(dataDir, "bin"))
+		if err != nil {
+			return nil, fmt.Errorf("extract embedded engine: %w", err)
 		}
+		enginePath = p
 	}
 	return &service.Runtime{
 		DataDir:    dataDir,
@@ -77,7 +83,7 @@ func buildRuntime() *service.Runtime {
 		PipeName:   ipc.DefaultPipeName,
 		Actor:      actor,
 		Version:    Version,
-	}
+	}, nil
 }
 
 func defaultDataDir() string { return filepath.Join(os.Getenv("ProgramData"), "SocksIt") }
