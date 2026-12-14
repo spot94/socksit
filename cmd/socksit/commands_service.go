@@ -107,6 +107,15 @@ func cmdStatus(path string, args []string) error {
 		fmt.Printf("proxy:       %v\n", tunnel["proxy"])
 		fmt.Printf("apps:        %v (%v mode)\n", tunnel["apps"], tunnel["mode"])
 		fmt.Printf("kill-switch: %v\n", tunnel["kill_switch"])
+		// The engine in place. After an update that replaced socksit.exe alone it
+		// is the previous release's until the service has fetched its own.
+		if v, _ := tunnel["engine_version"].(string); v != "" {
+			if want, _ := tunnel["engine_wanted"].(string); want != "" {
+				fmt.Printf("engine:      sing-box %s (this version is made for %s)\n", v, want)
+			} else {
+				fmt.Printf("engine:      sing-box %s\n", v)
+			}
+		}
 	} else {
 		fmt.Println("tunnel:      (control pipe not reachable — service stopped or not elevated)")
 	}

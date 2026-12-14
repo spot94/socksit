@@ -1,7 +1,8 @@
-// Package singbox generates and validates a sing-box config.json (v1.12+ schema)
-// from a SocksIt config. Only the subset of the sing-box schema that SocksIt
-// emits is modeled here; the emitted shapes are exercised by the package tests
-// (which validate the output with `sing-box check`).
+// Package singbox generates and validates a sing-box config.json from a SocksIt
+// config, in the schema of the engine it is for (v1.14, or v1.13 — see Generate).
+// Only the subset of the sing-box schema that SocksIt emits is modeled here; the
+// emitted shapes are exercised by the package tests (which validate the output
+// with `sing-box check`).
 package singbox
 
 // Config is the top-level sing-box config.json.
@@ -20,10 +21,13 @@ type Log struct {
 }
 
 type DNS struct {
-	Servers          []DNSServer `json:"servers"`
-	Rules            []DNSRule   `json:"rules,omitempty"`
-	Final            string      `json:"final,omitempty"`
-	IndependentCache bool        `json:"independent_cache,omitempty"`
+	Servers []DNSServer `json:"servers"`
+	Rules   []DNSRule   `json:"rules,omitempty"`
+	Final   string      `json:"final,omitempty"`
+	// IndependentCache is emitted only for an engine older than 1.14 (see
+	// Generate). From 1.14 the cache is always per server and the option is
+	// deprecated; 1.16 removes it.
+	IndependentCache bool `json:"independent_cache,omitempty"`
 }
 
 type DNSServer struct {
@@ -52,10 +56,13 @@ type Inbound struct {
 	InterfaceName string   `json:"interface_name,omitempty"`
 	Address       []string `json:"address,omitempty"`
 	MTU           int      `json:"mtu,omitempty"`
-	AutoRoute     bool     `json:"auto_route"`
-	StrictRoute   bool     `json:"strict_route"`
-	Stack         string   `json:"stack,omitempty"`
-	RouteAddress  []string `json:"route_address,omitempty"`
+	// DNSMode (sing-box 1.14+) is how the engine sets DNS up on the adapter. Empty
+	// for an older engine, which does not know the field.
+	DNSMode      string   `json:"dns_mode,omitempty"`
+	AutoRoute    bool     `json:"auto_route"`
+	StrictRoute  bool     `json:"strict_route"`
+	Stack        string   `json:"stack,omitempty"`
+	RouteAddress []string `json:"route_address,omitempty"`
 	// RouteExcludeAddress keeps these destinations OUT of the tunnel: auto_route
 	// installs more-specific routes for them via the physical gateway, which beat
 	// our default route by longest-prefix match (metric is irrelevant).

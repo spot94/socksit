@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"socksit/internal/config"
+	"socksit/internal/enginedl"
 	"socksit/internal/ipc"
 	"socksit/internal/logfile"
 	"socksit/internal/proc"
@@ -64,6 +65,11 @@ type stateView struct {
 	// HasCreds reports whether SOCKS credentials are stored — sets the initial
 	// state of the panel's "Authentication" checkbox.
 	HasCreds bool `json:"hasCreds"`
+	// EngineVersion is the sing-box the service has in place; EngineWanted is set
+	// while that is not the version the service is made for (after an update that
+	// replaced socksit.exe alone, until the engine has been fetched).
+	EngineVersion string `json:"engineVersion"`
+	EngineWanted  string `json:"engineWanted"`
 }
 
 type configView struct {
@@ -147,6 +153,8 @@ type ipcStatus struct {
 	Version         string `json:"version"`          // the running service's build version
 	UpdateAvailable string `json:"update_available"` // newer version (notify mode); empty otherwise
 	HasCreds        bool   `json:"has_creds"`        // SOCKS credentials are stored
+	EngineVersion   string `json:"engine_version"`   // sing-box in place
+	EngineWanted    string `json:"engine_wanted"`    // the version the service is made for, when it differs
 	ProxyIface      string `json:"proxy_iface"`      // adapter the SOCKS dial is pinned to
 	ProxyEgress     string `json:"proxy_egress"`     // "ok" | "stale" | "proxy-down"
 	ProxyEgressVia  string `json:"proxy_egress_via"` // adapter that does reach the proxy, when stale
@@ -310,7 +318,7 @@ func (a *app) resolve(id string, payload any) {
 
 func (a *app) state() stateView {
 	installed, running, _ := service.Status()
-	s := stateView{Installed: installed, Running: running, Elevated: isElevated(), Engine: "down", Version: a.version, ShowTray: true, Mode: config.ModeAllowlist}
+	s := stateView{Installed: installed, Running: running, Elevated: isElevated(), Engine: "down", Version: a.version, ShowTray: true, Mode: config.ModeAllowlist, EngineVersion: enginedl.Version}
 	if b, err := os.ReadFile(a.configPath); err == nil {
 		c := config.ParseLenient(b)
 		s.Proxy = proxyStr(c)
@@ -334,6 +342,11 @@ func (a *app) state() stateView {
 			}
 			s.UpdateAvailable = st.UpdateAvailable
 			s.HasCreds = st.HasCreds
+			// Like the version: what the running service reports, with this
+			// binary's own pin as the fallback.
+			if st.EngineVersion != "" {
+				s.EngineVersion, s.EngineWanted = st.EngineVersion, st.EngineWanted
+			}
 			switch {
 			case !st.Enabled:
 				s.Engine = "paused"

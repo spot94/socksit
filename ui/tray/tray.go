@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"socksit/internal/config"
+	"socksit/internal/enginedl"
 	"socksit/internal/ipc"
 	"socksit/internal/service"
 )
@@ -121,7 +122,7 @@ func onReady(pipe, version string) {
 	systray.AddSeparator()
 	mOpen := systray.AddMenuItem("Open SocksIt", "Open the control panel")
 	systray.AddSeparator()
-	mVersion := systray.AddMenuItem("SocksIt "+version, "Version (engine: sing-box v1.13.14)")
+	mVersion := systray.AddMenuItem("SocksIt "+version, "Version (engine: sing-box v"+enginedl.Version+")")
 	mVersion.Disable()
 
 	go pollStatus(pipe, version, mStatus, mToggle, mUpdate)

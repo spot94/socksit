@@ -118,6 +118,11 @@ type Config struct {
 	// table). Runtime-only: set by the service from its data dir, never read from
 	// or written to the YAML.
 	CachePath string `yaml:"-"`
+	// EngineVersion is the version of the engine the generated config is for, when
+	// that is not the one this build pins. Runtime-only: the service sets it while
+	// it still runs the engine of the previous release (see singbox.Generate);
+	// empty means the pinned engine.
+	EngineVersion string `yaml:"-"`
 }
 
 // ConfigSource describes an optional remote config feed. Because a remote config

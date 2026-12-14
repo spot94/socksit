@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"socksit/internal/config"
+	"socksit/internal/enginedl"
 	"socksit/internal/ipc"
 	"socksit/internal/singbox"
 )
@@ -125,6 +127,13 @@ func cmdConfigValidate(path string, args []string) error {
 		if unknown := config.UnknownKeys(b); len(unknown) > 0 {
 			fmt.Printf("warning: unrecognised key(s): %s — a typo, or written by a newer SocksIt (ignored)\n", strings.Join(unknown, ", "))
 		}
+	}
+	// After an update that replaced socksit.exe alone, the engine in place is the
+	// previous release's until the service has fetched the pinned one. Validate
+	// in the format of the engine that is actually there, as the service does.
+	if info := enginedl.Inspect(context.Background(), *engine); info.Kind == enginedl.Other {
+		c.EngineVersion = info.Version
+		fmt.Printf("note: %s is sing-box %s (this build is made for %s) — validating in its format\n", *engine, info.Version, enginedl.Version)
 	}
 	js, err := singbox.GenerateJSON(c)
 	if err != nil {

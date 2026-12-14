@@ -432,7 +432,7 @@
       <div class="card" style="max-width:560px">
         <div class="brand" style="padding:0 0 12px"><div class="logo"></div><b style="font-size:18px">SocksIt</b></div>
         <div class="kv"><span class="muted" data-i18n="about.version">Version</span><span class="mono" id="aVer">—</span></div>
-        <div class="kv"><span class="muted" data-i18n="about.engine">Engine</span><span class="mono">sing-box v1.13.14</span></div>
+        <div class="kv"><span class="muted" data-i18n="about.engine">Engine</span><span class="mono" id="aEngine">sing-box</span></div>
         <div class="kv"><span class="muted" data-i18n="about.config">Config</span><span class="mono">%ProgramData%\SocksIt\socksit.yaml</span></div>
         <p class="muted" style="margin:14px 0 0" data-i18n="about.desc">Per-application SOCKS5 proxifier for Windows. Routes selected apps through a SOCKS5 proxy via a TUN adapter, automatically — no per-app launching.</p>
       </div>
@@ -500,7 +500,7 @@ const I18N = {
     'stat.noData':'No data yet — click Refresh.','stat.noMatch':'No matching connections.',
     'lbl.lines':'Lines','btn.runDiag':'Run diagnostics','btn.copy':'Copy',
     'diag.desc':'Checks service, engine, config, proxy reachability and which apps are running.','diag.placeholder':'Click “Run diagnostics”.','diag.running':'Running…',
-    'about.version':'Version','about.engine':'Engine','about.config':'Config',
+    'about.version':'Version','about.engine':'Engine','about.engineWanted':'this version is made for v{v}','about.config':'Config',
     'about.desc':'Per-application SOCKS5 proxifier for Windows. Routes selected apps through a SOCKS5 proxy via a TUN adapter, automatically — no per-app launching.',
     'msg.working':'Working…','msg.saving':'Saving…','msg.testing':'Testing proxy…','msg.setAddrFirst':'Set a proxy address first (Settings).',
     'log.empty':'(empty)',
@@ -549,7 +549,7 @@ const I18N = {
     'stat.noData':'Пока нет данных — нажмите «Обновить».','stat.noMatch':'Нет подходящих соединений.',
     'lbl.lines':'Строк','btn.runDiag':'Запустить диагностику','btn.copy':'Копировать',
     'diag.desc':'Проверяет службу, движок, конфиг, доступность прокси и какие приложения запущены.','diag.placeholder':'Нажмите «Запустить диагностику».','diag.running':'Выполняется…',
-    'about.version':'Версия','about.engine':'Движок','about.config':'Конфиг',
+    'about.version':'Версия','about.engine':'Движок','about.engineWanted':'эта версия рассчитана на v{v}','about.config':'Конфиг',
     'about.desc':'Проксификатор приложений под Windows поверх SOCKS5. Направляет выбранные приложения в SOCKS5-прокси через TUN-адаптер автоматически — не нужно запускать приложения по-особому.',
     'msg.working':'Выполняется…','msg.saving':'Сохранение…','msg.testing':'Проверка прокси…','msg.setAddrFirst':'Сначала укажите адрес прокси (Настройки).',
     'log.empty':'(пусто)',
@@ -678,6 +678,7 @@ function renderState(s){
   setDot(document.getElementById('pillDot'), s.engine, s.installed, s.running);
   setDot(document.getElementById('sideDot'), s.engine, s.installed, s.running);
   document.getElementById('aVer').textContent = s.version;
+  document.getElementById('aEngine').textContent = 'sing-box v' + s.engineVersion + (s.engineWanted ? ' — ' + t('about.engineWanted', {v:s.engineWanted}) : '');
 }
 async function refreshState(){ renderState(await call('appState')); }
 document.getElementById('dToggle').onchange = async (e)=>{ const r = await call('appToggle', e.target.checked); if(!r.ok) banner(document.getElementById('dashBanner'),'err',r.message); refreshState(); };

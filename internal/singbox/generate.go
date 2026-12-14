@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"socksit/internal/config"
+	"socksit/internal/enginedl"
 )
 
 // Engine tags used throughout the generated config.
@@ -24,11 +25,56 @@ const (
 	AdapterName = "socksit"
 )
 
-// Generate builds a sing-box Config (v1.12+ schema) from a SocksIt config.
-// The output is expected to pass `sing-box check` (asserted by the tests).
+// tunDNSMode is the TUN inbound's dns_mode (sing-box 1.14+).
+//
+// SocksIt depends on one thing here: the engine putting its own resolver (the
+// address after the TUN's, 172.19.0.2) on the adapter as its DNS server. Windows
+// prefers that adapter, so lookups reach the engine, which is what makes fake-ip
+// work at all — "disabled" would leave the adapter without DNS and nothing would
+// be proxied by name. That is "native", and it is what 1.13 did under auto_route.
+//
+// "hijack", the engine's default with auto_route, is "native" plus blocking port
+// 53 on every other interface — on Windows only together with strict_route, which
+// SocksIt keeps off. So today the two behave the same here; the mode is named
+// explicitly so that neither a changed default nor a later meaning of "hijack"
+// can start blocking DNS on the user's other adapters, which the OpenConnect
+// split-DNS servers (bound to the VPN adapter) and the local resolver rely on.
+const tunDNSMode = "native"
+
+// beforeEngine114 reports whether the config is for an engine older than 1.14.
+// Only the 1.13 line counts: it is what an install updated by replacing
+// socksit.exe still has on disk until the pinned engine is fetched. Any other
+// version gets the current schema, and `sing-box check` is the judge of it.
+func beforeEngine114(version string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(version), "v"), "1.13.")
+}
+
+// engineFor is the engine version the config is generated for: the one the
+// caller found in place, else the one this build pins.
+func engineFor(c *config.Config) string {
+	if v := strings.TrimSpace(c.EngineVersion); v != "" {
+		return v
+	}
+	return enginedl.Version
+}
+
+// Generate builds a sing-box Config from a SocksIt config, in the schema of the
+// engine it is for (see engineFor): 1.14, or 1.13 for the engine of the previous
+// release. The output is expected to pass `sing-box check` (asserted by the tests).
 func Generate(c *config.Config) (*Config, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
+	}
+	// The engine of the previous release differs in two fields: it does not know
+	// dns_mode (and rejects unknown fields), and it shares one DNS cache between
+	// servers unless told otherwise — a name answered with a fake-ip for one
+	// lookup would then be served from cache to a lookup that must get the real
+	// address. From 1.14 the cache key always carries the server, so the option
+	// is gone from the config instead of merely being redundant.
+	legacy := beforeEngine114(engineFor(c))
+	dnsMode := tunDNSMode
+	if legacy {
+		dnsMode = ""
 	}
 	apps := c.EffectiveApps() // in override-managed mode this unions user + feed apps
 	regexes := appRegexes(apps)
@@ -47,7 +93,7 @@ func Generate(c *config.Config) (*Config, error) {
 				{Type: "fakeip", Tag: tagFakeIP, Inet4Range: c.DNS.FakeIPv4},
 				{Type: "local", Tag: tagLocal},
 			},
-			IndependentCache: true,
+			IndependentCache: legacy,
 		},
 		Inbounds: []Inbound{{
 			Type:          "tun",
@@ -55,8 +101,9 @@ func Generate(c *config.Config) (*Config, error) {
 			InterfaceName: AdapterName,
 			Address:       []string{"172.19.0.1/30"}, // IPv4-only: don't capture v6 (stays native)
 			MTU:           9000,
+			DNSMode:       dnsMode,
 			AutoRoute:     true,
-			StrictRoute:   false,    // full capture: DNS is hijacked naturally, no strict_route needed
+			StrictRoute:   false,    // full capture: lookups reach the engine through the adapter's DNS, no strict_route needed
 			Stack:         "system", // KTD2: system stack (gVisor breaks Windows process matching)
 			// Keep these ranges out of the tunnel entirely (more-specific routes via
 			// the physical gateway). Critical for a router-side FakeIP range: such an

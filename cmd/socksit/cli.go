@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"time"
 
+	"socksit/internal/enginedl"
 	"socksit/internal/ipc"
 	"socksit/ui/panel"
 	"socksit/ui/tray"
 )
 
-// engineVersion is the pinned sing-box engine version, shown by `version`.
-const engineVersion = "v1.13.14"
+// engineVersion is the sing-box version this build is made for, shown by
+// `version`. The engine actually in place — which after an in-place update is
+// for a short while the previous one — is reported by `status` (engine_version).
+const engineVersion = "v" + enginedl.Version
 
 // rootName is the program name used as the root of the command tree.
 const rootName = "socksit"

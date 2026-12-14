@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +66,14 @@ type Runtime struct {
 	// not wait out the real bound.
 	runEngine   func(ctx context.Context, sup *engine.Supervisor) error
 	stopTimeout time.Duration
+
+	// The engine file itself: which version is in place, and getting the pinned
+	// one there (see enginekeeper_windows.go). keeper is built on first use unless
+	// a test brings its own; obtainEngine stands in for the download in tests.
+	keeper       *engineKeeper
+	keeperOnce   sync.Once
+	obtainEngine func(ctx context.Context, dest string) error
+	audit        *audit.Logger // set by Run; nil in tests that drive the loop directly
 
 	enabled       atomic.Bool
 	sup           atomic.Pointer[engine.Supervisor]
@@ -126,6 +135,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 		defer rot.Close()
 	}
 	auditLog := audit.New(auditW)
+	r.audit = auditLog
 
 	if needs, detail, err := netstate.Reconcile(); err == nil && needs {
 		r.logf("INFO", "reconcile: %s", detail)
@@ -163,6 +173,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 	// Managed-config feed: fetch on start + on interval (see configsource_windows.go).
 	go r.superviseConfigSource(ctx)
+
+	// Bring the engine to the version this build is made for, when an update
+	// replaced socksit.exe alone (see enginekeeper_windows.go).
+	go r.superviseEngine(ctx)
 
 	return r.superviseLoop(ctx)
 }
@@ -287,12 +301,24 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 		r.applyVPNGatewayExemptions(cfg)
 		r.applyOpenConnectDNS(cfg)
 		r.invalidateFakeIPCache(cfg)
+		// Which engine runs next, and so which schema the config is written in.
+		// This is also the one place a downloaded engine is moved into place:
+		// nothing is running here.
+		keeper := r.engines()
+		cfg.EngineVersion, err = keeper.settle(cfg)
+		if err != nil {
+			r.logf("ERROR", "%v", err)
+			if !r.waitRestart(ctx) {
+				return ctx.Err()
+			}
+			continue
+		}
 		js, err := singbox.GenerateJSON(cfg)
 		if err == nil {
 			err = os.WriteFile(r.genPath(), js, 0o600)
 		}
 		if err == nil {
-			err = singbox.Check(r.EnginePath, r.genPath())
+			err = keeper.check(r.EnginePath, js)
 		}
 		if err != nil {
 			r.logf("ERROR", "generate/check failed (keeping previous, holding): %v", err)
@@ -317,9 +343,23 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 		done := make(chan struct{})
 		go func() { _ = r.startEngine(childCtx, sup); close(done) }()
 
+		// A freshly replaced engine is on trial: the one it replaced is kept until
+		// this one has been seen running for a while.
+		var trial <-chan time.Time
+		if keeper.onTrial() {
+			trial = time.After(keeper.trial)
+		}
+
 	supervising:
 		for {
 			select {
+			case <-trial:
+				if keeper.healthy(sup) {
+					keeper.confirm()
+					trial = nil
+				} else {
+					trial = time.After(keeper.trial)
+				}
 			case <-ctx.Done():
 				cancel()
 				r.awaitEngineStop(done)
@@ -343,9 +383,14 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 				r.sup.Store(nil)
 				break supervising // regenerate with the checked config, or idle if paused
 			case <-done:
-				// Supervisor gave up (crash-loop). Wait for a restart signal.
+				// Supervisor gave up (crash-loop). If the engine was a new one on
+				// trial, go back to the one that worked and start again at once.
+				// Otherwise wait for a restart signal.
 				cancel()
 				r.sup.Store(nil)
+				if keeper.rollback("it kept exiting right after start") {
+					break supervising
+				}
 				if !r.waitRestart(ctx) {
 					return ctx.Err()
 				}
@@ -384,11 +429,9 @@ func (r *Runtime) preflightConfig() error {
 		return errors.New("proxy address is empty")
 	}
 	cfg.CachePath = filepath.Join(r.DataDir, "cache.db")
-	js, err := singbox.GenerateJSON(cfg)
-	if err != nil {
-		return err
-	}
-	if err := singbox.CheckBytesInDir(r.EnginePath, js, r.DataDir); err != nil {
+	// Checked against the engine the next run will use, in that engine's schema:
+	// the live one, or a downloaded one that is waiting to replace it.
+	if err := r.engines().validate(cfg); err != nil {
 		return err
 	}
 	after, err := os.ReadFile(r.configPath())
@@ -635,6 +678,9 @@ func (r *Runtime) Status() (any, error) {
 		}
 	}
 	m := map[string]any{"enabled": r.enabled.Load(), "state": state, "pid": pid, "version": r.Version}
+	// The engine actually in place, which after an in-place update is for a while
+	// not the one this build is made for.
+	r.engines().status(m)
 	// Whether SOCKS credentials are stored (drives the panel's "Authentication"
 	// checkbox). Only the service (SYSTEM) can read the DPAPI blob.
 	if u, _, ok := r.loadCreds(); ok && strings.TrimSpace(u) != "" {
