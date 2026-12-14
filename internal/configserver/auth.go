@@ -1,11 +1,13 @@
 package configserver
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -22,17 +24,31 @@ const (
 	minPasswordLen  = 10
 	maxLoginFails   = 5
 	lockoutDuration = 5 * time.Minute
+	maxTrackedIPs   = 4096
 )
 
 // Auth handles the single admin account, login sessions, brute-force lockout and
 // CSRF for the admin surface. Sessions are in-memory (a restart logs admins out).
 type Auth struct {
-	dir      string
-	secure   bool          // set the Secure cookie flag (true behind TLS)
-	idle     time.Duration // inactivity timeout
-	mu       sync.Mutex
-	sessions map[string]*session
-	fails    map[string]*failInfo // keyed by client IP
+	dir            string
+	secure         bool          // set the Secure cookie flag (true behind TLS)
+	idle           time.Duration // inactivity timeout
+	mu             sync.Mutex
+	sessions       map[string]*session
+	fails          map[string]*failInfo // keyed by client IP
+	overflow       failInfo             // shared limit once distinct IP capacity is full
+	trustedProxies []*net.IPNet         // configured before serving requests
+}
+
+var ErrAdminAlreadyConfigured = errors.New("admin already configured")
+
+type principalKey struct{}
+
+// principal is a snapshot of the identity admitted by requireAuth. A logout
+// during a request cannot change its role after the request has been admitted.
+type principal struct {
+	role    string
+	display string
 }
 
 type session struct {
@@ -46,6 +62,7 @@ type session struct {
 type failInfo struct {
 	count int
 	until time.Time
+	last  time.Time
 }
 
 type adminFile struct {
@@ -72,7 +89,8 @@ func (a *Auth) HasAdmin() bool {
 	return err == nil
 }
 
-// SetPassword sets (or resets) the admin password after enforcing the policy.
+// SetPassword creates the first admin only. A separate authenticated operation
+// would be needed to change it; setup must never overwrite an existing admin.
 func (a *Auth) SetPassword(pw string) error {
 	if len([]rune(pw)) < minPasswordLen {
 		return errors.New("password must be at least 10 characters")
@@ -82,7 +100,59 @@ func (a *Auth) SetPassword(pw string) error {
 		return err
 	}
 	b, _ := json.Marshal(adminFile{Hash: string(hash)})
-	return os.WriteFile(a.adminPath(), b, 0o600)
+	// Link a complete temporary file into place. Link fails if admin.json exists,
+	// including when another request or process completed setup concurrently.
+	f, err := os.CreateTemp(a.dir, ".admin-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), a.adminPath()); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrAdminAlreadyConfigured
+		}
+		return err
+	}
+	return nil
+}
+
+// SetTrustedProxies configures which immediate peers may supply X-Forwarded-For.
+// With no trusted proxies, login limits and audit always use the TCP peer.
+// Call this during startup, before the server begins handling requests.
+func (a *Auth) SetTrustedProxies(spec string) error {
+	var networks []*net.IPNet
+	for _, entry := range strings.Split(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		_, network, err := net.ParseCIDR(entry)
+		if err != nil {
+			ip := net.ParseIP(entry)
+			if ip == nil {
+				return fmt.Errorf("invalid trusted proxy address %q", entry)
+			}
+			bits := 128
+			if ip.To4() != nil {
+				bits = 32
+			}
+			network = &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}
+		}
+		networks = append(networks, network)
+	}
+	a.trustedProxies = networks
+	return nil
 }
 
 func (a *Auth) verifyPassword(pw string) bool {
@@ -138,21 +208,52 @@ func (a *Auth) StartSession(ip, role, display, kind string) (token, csrf string)
 }
 
 func (a *Auth) lockedLocked(ip string) bool {
-	f := a.fails[ip]
+	f := a.failureInfoLocked(ip, false)
 	return f != nil && time.Now().Before(f.until)
 }
 
 func (a *Auth) failLocked(ip string) {
-	f := a.fails[ip]
-	if f == nil {
-		f = &failInfo{}
-		a.fails[ip] = f
-	}
-	f.count++
-	if f.count >= maxLoginFails {
-		f.until = time.Now().Add(lockoutDuration)
+	f := a.failureInfoLocked(ip, true)
+	now := time.Now()
+	if now.Sub(f.last) > lockoutDuration && !now.Before(f.until) {
 		f.count = 0
 	}
+	f.last = now
+	f.count++
+	if f.count >= maxLoginFails {
+		f.until = now.Add(lockoutDuration)
+		f.count = 0
+	}
+}
+
+// failureInfoLocked bounds memory even if a caller can make many distinct
+// addresses fail authentication. Expired entries are reclaimed at capacity;
+// any remaining new addresses share one overflow bucket instead of evicting a
+// locked-out address and weakening its limit.
+func (a *Auth) failureInfoLocked(ip string, create bool) *failInfo {
+	if f := a.fails[ip]; f != nil {
+		return f
+	}
+	if len(a.fails) >= maxTrackedIPs {
+		if !create {
+			return &a.overflow
+		}
+		now := time.Now()
+		for key, f := range a.fails {
+			if now.Sub(f.last) > lockoutDuration && !now.Before(f.until) {
+				delete(a.fails, key)
+			}
+		}
+		if len(a.fails) >= maxTrackedIPs {
+			return &a.overflow
+		}
+	}
+	if !create {
+		return nil
+	}
+	f := &failInfo{}
+	a.fails[ip] = f
+	return f
 }
 
 func (a *Auth) startLocked(role, display, kind string) (token, csrf string) {
@@ -224,14 +325,15 @@ func (a *Auth) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		h(w, r)
+		identity := principal{role: s.role, display: s.display}
+		h(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, identity)))
 	}
 }
 
 // requireAdmin is requireAuth plus an Administrator-role check (operators get 403).
 func (a *Auth) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 	return a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if s := a.validate(r); s == nil || s.role != RoleAdmin {
+		if a.roleOf(r) != RoleAdmin {
 			http.Error(w, "administrator role required", http.StatusForbidden)
 			return
 		}
@@ -239,21 +341,21 @@ func (a *Auth) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
-// roleOf returns the role for the request's session (empty if none).
+// roleOf returns the role checked by middleware (empty if not admitted).
 func (a *Auth) roleOf(r *http.Request) string {
-	if s := a.validate(r); s != nil {
-		return s.role
+	if p, ok := r.Context().Value(principalKey{}).(principal); ok {
+		return p.role
 	}
 	return ""
 }
 
-// actor returns a human-readable audit actor for the request's session.
+// actor returns the actor admitted by middleware for the audit log.
 func (a *Auth) actor(r *http.Request) string {
-	if s := a.validate(r); s != nil {
-		if s.display != "" {
-			return s.display
+	if p, ok := r.Context().Value(principalKey{}).(principal); ok {
+		if p.display != "" {
+			return p.display
 		}
-		return s.role
+		return p.role
 	}
 	return "?"
 }
@@ -264,14 +366,36 @@ func randToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// clientIP extracts a best-effort client IP for brute-force keying.
-func clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-		return strings.TrimSpace(strings.Split(xf, ",")[0])
-	}
+// clientIP reads forwarded addresses only when the TCP peer is a trusted proxy.
+func (a *Auth) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return host
+	peer := net.ParseIP(host)
+	if peer == nil || !a.trusts(peer) {
+		return host
+	}
+	chain := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	client := host
+	for i := len(chain) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(chain[i]))
+		if ip == nil {
+			return host // malformed chain must not create a user-controlled key
+		}
+		client = ip.String()
+		if !a.trusts(ip) {
+			return client
+		}
+	}
+	return client
+}
+
+func (a *Auth) trusts(ip net.IP) bool {
+	for _, network := range a.trustedProxies {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

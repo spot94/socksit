@@ -36,7 +36,7 @@ func (s *Server) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.audit.Log(s.auth.actor(r), "save profile", "profile \""+v.Name+"\"", clientIP(r))
+	s.audit.Log(s.auth.actor(r), "save profile", "profile \""+v.Name+"\"", s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -46,7 +46,7 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.audit.Log(s.auth.actor(r), "delete profile", "profile \""+name+"\"", clientIP(r))
+	s.audit.Log(s.auth.actor(r), "delete profile", "profile \""+name+"\"", s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -60,7 +60,7 @@ func (s *Server) handleGenerateKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.audit.Log(s.auth.actor(r), "generate signing key", "public "+pub, clientIP(r))
+	s.audit.Log(s.auth.actor(r), "generate signing key", "public "+pub, s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"publicKey": pub})
 }
 
@@ -76,7 +76,7 @@ func (s *Server) handleImportKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.audit.Log(s.auth.actor(r), "import signing key", "public "+pub, clientIP(r))
+	s.audit.Log(s.auth.actor(r), "import signing key", "public "+pub, s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"publicKey": pub})
 }
 
@@ -97,7 +97,7 @@ func (s *Server) handleSaveLDAP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.audit.Log(s.auth.actor(r), "save LDAP config (enabled="+boolStr(cfg.Enabled)+")", s.ldap.Config().URL, clientIP(r))
+	s.audit.Log(s.auth.actor(r), "save LDAP config (enabled="+boolStr(cfg.Enabled)+")", s.ldap.Config().URL, s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

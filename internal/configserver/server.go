@@ -3,6 +3,7 @@ package configserver
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -138,7 +139,7 @@ func (s *Server) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.auth.clientIP(r)
 	if s.auth.LockedOut(ip) {
 		http.Error(w, "too many attempts — try again later", http.StatusUnauthorized)
 		return
@@ -168,16 +169,20 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.SetPassword(in.Password); err != nil {
+		if errors.Is(err, ErrAdminAlreadyConfigured) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	token, csrf, err := s.auth.Login(clientIP(r), in.Password)
+	token, csrf, err := s.auth.Login(s.auth.clientIP(r), in.Password)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	s.auth.setSessionCookie(w, token)
-	s.audit.Log("admin", "first-run: set admin password", "-", clientIP(r))
+	s.audit.Log("admin", "first-run: set admin password", "-", s.auth.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"csrf": csrf})
 }
 
@@ -188,7 +193,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.auth.clientIP(r)
 	token, csrf, err := s.auth.Login(ip, in.Password)
 	if err != nil {
 		s.audit.Log("admin", "failed login", "-", ip)

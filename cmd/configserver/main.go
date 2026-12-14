@@ -32,6 +32,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("init auth: %v", err)
 	}
+	if err := auth.SetTrustedProxies(os.Getenv("TRUSTED_PROXIES")); err != nil {
+		log.Fatalf("trusted proxies: %v", err)
+	}
 	audit := configserver.NewAudit(dataDir)
 	ldap, err := configserver.NewLDAP(dataDir)
 	if err != nil {
