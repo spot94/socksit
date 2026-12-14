@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // PublicKeyB64 is the base64 (std) Ed25519 public key trusted to sign manifests.
@@ -151,22 +153,91 @@ func VerifyWithKeyB64(body []byte, sigB64, pubB64 string) error {
 	return nil
 }
 
-// DownloadVerified downloads url and checks its SHA-256 against the (signed-
-// manifest) expected hex digest. The bytes are safe to execute only if err is nil.
-func DownloadVerified(ctx context.Context, client *http.Client, url, sha256hex string) ([]byte, error) {
+// maxPayload caps what DownloadVerified reads into memory.
+const maxPayload = 256 << 20 // 256 MiB
+
+// stallTimeout is how long a payload download may go without a single byte
+// arriving — the response headers included — before it is given up. A variable
+// so tests can shorten it.
+var stallTimeout = time.Minute
+
+// Download fetches url and returns its body, which may be at most limit bytes.
+//
+// It is for payloads: an engine, an executable, an installer. Callers build their
+// client for manifest-sized requests, with a whole-request timeout of seconds,
+// and that timeout also covers reading the body — which tens of megabytes outlast
+// on anything but a fast link. So the client's timeout is not applied here. Two
+// things bound a download instead: ctx, for the whole of it, and the stall
+// timeout, for a connection that has gone quiet.
+func Download(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if client.Timeout != 0 {
+		c := *client // the caller's client is left as it is
+		c.Timeout = 0
+		client = &c
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stalled atomic.Bool
+	watchdog := time.AfterFunc(stallTimeout, func() {
+		stalled.Store(true)
+		cancel()
+	})
+	defer watchdog.Stop()
+	// The cancellation above surfaces as "context canceled"; say what happened.
+	why := func(err error) error {
+		if stalled.Load() {
+			return fmt.Errorf("GET %s: no data received for %s", url, stallTimeout)
+		}
+		return err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, why(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20)) // 256 MiB cap
+	body := progressReader{r: resp.Body, progress: func() { watchdog.Reset(stallTimeout) }}
+	b, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, why(err)
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("GET %s: the file is larger than the %d MiB allowed", url, limit>>20)
+	}
+	return b, nil
+}
+
+// progressReader reports every read that brought data.
+type progressReader struct {
+	r        io.Reader
+	progress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.progress()
+	}
+	return n, err
+}
+
+// DownloadVerified downloads url and checks its SHA-256 against the (signed-
+// manifest) expected hex digest. The bytes are safe to execute only if err is nil.
+// It is bounded as Download is: by ctx and the stall timeout, not by the client's
+// own timeout.
+func DownloadVerified(ctx context.Context, client *http.Client, url, sha256hex string) ([]byte, error) {
+	b, err := Download(ctx, client, url, maxPayload)
 	if err != nil {
 		return nil, err
 	}

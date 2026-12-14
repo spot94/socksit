@@ -175,6 +175,8 @@ type releaseServer struct {
 	engine        []byte
 	engineVersion string
 	engineDelay   time.Duration // pause in the middle of the engine body
+	officialDelay time.Duration // pause in the middle of the official archive
+	manifestHangs chan struct{} // when set, the manifest is not answered until it is closed
 	manifestHits  atomic.Int32
 	engineHits    atomic.Int32
 	officialZip   []byte // served at /official.zip when set
@@ -205,6 +207,13 @@ func newReleaseServer(t *testing.T, engine []byte, engineVersion string) *releas
 		switch r.URL.Path {
 		case "/channel/manifest.json":
 			rs.manifestHits.Add(1)
+			if rs.manifestHangs != nil {
+				select {
+				case <-rs.manifestHangs:
+				case <-r.Context().Done():
+				}
+				return
+			}
 			w.Write(manifest())
 		case "/channel/manifest.json.sig":
 			w.Write([]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest()))))
@@ -223,7 +232,13 @@ func newReleaseServer(t *testing.T, engine []byte, engineVersion string) *releas
 				http.NotFound(w, r)
 				return
 			}
-			w.Write(rs.officialZip)
+			half := len(rs.officialZip) / 2
+			w.Write(rs.officialZip[:half])
+			if rs.officialDelay > 0 {
+				w.(http.Flusher).Flush()
+				time.Sleep(rs.officialDelay)
+			}
+			w.Write(rs.officialZip[half:])
 		default:
 			http.NotFound(w, r)
 		}
@@ -361,6 +376,42 @@ func TestObtainOutlivesTheClientTimeout(t *testing.T) {
 	defer cancel()
 	if err := Obtain(ctx, client, dest, rs.release()); err == nil {
 		t.Error("a cancelled context did not stop the download")
+	}
+
+	// The same goes for the official archive.
+	upstream := []byte("upstream build, slowly")
+	pinBytes(t, upstream)
+	rs.officialZip = zipWith(t, "sing-box-x/sing-box.exe", upstream)
+	rs.officialDelay = 400 * time.Millisecond
+	if err := Obtain(context.Background(), client, dest); err != nil {
+		t.Fatalf("an archive slower than the client timeout failed the download: %v", err)
+	}
+}
+
+// The client's timeout still applies to manifests, and has to: a channel that
+// accepts the connection and then says nothing must not hold up the attempt for
+// as long as the whole download is allowed to take, with the official source
+// never reached.
+func TestChannelThatNeverAnswersDoesNotHoldUpTheOfficialSource(t *testing.T) {
+	upstream := []byte("upstream build")
+	pinBytes(t, upstream)
+	rs := newReleaseServer(t, nil, Version)
+	rs.officialZip = zipWith(t, "sing-box-x/sing-box.exe", upstream)
+	rs.manifestHangs = make(chan struct{})
+	defer close(rs.manifestHangs)
+
+	client := rs.Client()
+	client.Timeout = 150 * time.Millisecond
+	dest := filepath.Join(t.TempDir(), "sing-box.exe.new")
+	start := time.Now()
+	if err := Obtain(context.Background(), client, dest, rs.release()); err != nil {
+		t.Fatalf("Obtain: %v", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the silent channel held the download up for %s", took)
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, upstream) {
+		t.Errorf("dest holds %q, want the upstream build", got)
 	}
 }
 

@@ -80,8 +80,14 @@ func Ensure(ctx context.Context, client *http.Client, dest string) error {
 // a closed network a release mirror may be the only reachable host — and because
 // they serve the copy signed with our certificate. A channel is skipped unless
 // its manifest names exactly the pinned version: "latest" may have moved on.
+//
+// The client's own timeout applies to the manifests only. The engine itself is
+// downloaded under ctx and the stall timeout of updates.Download: the client is
+// built for manifest-sized requests, and its timeout covers the body as well.
 func Obtain(ctx context.Context, client *http.Client, dest string, releases ...Release) error {
-	client = unbounded(client)
+	if client == nil {
+		client = http.DefaultClient
+	}
 	var errs []string
 
 	for _, rel := range releases {
@@ -96,7 +102,7 @@ func Obtain(ctx context.Context, client *http.Client, dest string, releases ...R
 		return writeAtomic(dest, b)
 	}
 
-	if b, err := download(ctx, client, officialZipURL); err != nil {
+	if b, err := updates.Download(ctx, client, officialZipURL, maxRead); err != nil {
 		errs = append(errs, "official: "+err.Error())
 	} else if exe, err := extractExe(b); err != nil {
 		errs = append(errs, "official zip: "+err.Error())
@@ -138,22 +144,6 @@ func fromRelease(ctx context.Context, client *http.Client, rel Release) ([]byte,
 		return nil, errors.New("signed manifest has no engine URL or checksum")
 	}
 	return updates.DownloadVerified(ctx, client, m.Engine.URL, m.Engine.SHA256)
-}
-
-// unbounded drops the client's whole-request timeout. That timeout also covers
-// reading the body, and the callers' clients set it for manifest-sized requests:
-// at 20 seconds a ~32 MiB archive only fits through a fast link. The context
-// passed to every request bounds the download instead.
-func unbounded(client *http.Client) *http.Client {
-	if client == nil {
-		client = http.DefaultClient
-	}
-	if client.Timeout == 0 {
-		return client
-	}
-	c := *client
-	c.Timeout = 0
-	return &c
 }
 
 // Kind says how an engine file relates to the pin.
@@ -251,22 +241,6 @@ func verifyBytes(b []byte) error {
 		return errors.New("sha256 mismatch")
 	}
 	return nil
-}
-
-func download(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxRead))
 }
 
 func extractExe(zipBytes []byte) ([]byte, error) {
