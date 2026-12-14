@@ -21,7 +21,7 @@ direct_subnets:
   # - 172.16.0.0/16
 
 mode: allowlist         # allowlist = only these apps proxied; blocklist = all except these
-kill_switch: true       # true = block proxied apps while tunnel is down; false = fail-open
+kill_switch: true       # tunnel-down blocking is not yet verified; do not rely on this for leak protection
 show_tray: true         # true = keep a tray icon while the service is installed; false = no tray
 
 dns:

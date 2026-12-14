@@ -231,7 +231,7 @@ func shortState(s statusView) string {
 	case s.State == "running":
 		return "active ✓"
 	default:
-		return "⚠ tunnel " + s.State + " — apps blocked"
+		return "⚠ tunnel " + s.State + " — direct traffic may escape"
 	}
 }
 

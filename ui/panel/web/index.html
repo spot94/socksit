@@ -331,11 +331,11 @@
         <div class="swlist">
           <div class="swrow">
             <label class="switch" id="killSw"><input type="checkbox" id="fKill"><span class="track"></span><span data-i18n="sw.killswitch">Kill-switch</span><span class="lockbadge" id="killLock" style="display:none" data-i18n="cfg.managedTag">managed</span></label>
-            <div class="sub muted" data-i18n="hint.killswitch">If the tunnel drops, cut the proxied applications off instead of letting them out directly.</div>
+            <div class="sub muted" data-i18n="hint.killswitch">Tunnel-down blocking is not yet verified. Do not rely on this switch to prevent a direct IP leak.</div>
           </div>
           <div class="swrow">
             <label class="switch" id="udpSw"><input type="checkbox" id="fUdp"><span class="track"></span><span data-i18n="sw.udp">Proxy UDP</span><span class="lockbadge" id="udpLock" style="display:none" data-i18n="cfg.managedTag">managed</span></label>
-            <div class="sub muted" data-i18n="hint.udp">Send UDP through the proxy as well. Turn off if the proxy has no UDP support.</div>
+            <div class="sub muted" data-i18n="hint.udp">UDP routing and blocking when off have not yet been verified on Windows.</div>
           </div>
           <div class="swrow">
             <label class="switch"><input type="checkbox" id="fTray"><span class="track"></span><span data-i18n="sw.tray">Show in tray</span></label>
@@ -474,7 +474,7 @@ const I18N = {
     'card.status':'Status','card.proxy':'Proxy','card.proxying':'Proxying',
     'toggle.enabled':'Enabled','toggle.paused':'Paused',
     'btn.setup':'Set up (install · preset · start)','btn.start':'Start','btn.stop':'Stop','btn.test':'Test proxy','btn.uninstall':'Uninstall',
-    'status.notInstalled':'Service not installed','status.stopped':'Service stopped','status.paused':'Proxying paused','status.active':'Active — proxying on','status.tunnelDown':'Tunnel down — apps blocked (kill-switch)',
+    'status.notInstalled':'Service not installed','status.stopped':'Service stopped','status.paused':'Proxying paused','status.active':'Active — proxying on','status.tunnelDown':'Tunnel down — direct traffic may escape',
     'engine.up':'engine up · pid {pid}','engine.paused':'engine paused','engine.down':'engine down','engine.other':'engine {state}',
     'appsLine':'{n} app(s) · {mode}','killLine':'kill-switch {ks} · tray {tray}','on':'on','off':'off',
     'mode.allowlist':'allowlist','mode.blocklist':'blocklist',
@@ -487,8 +487,8 @@ const I18N = {
     'pol.all':'All traffic','pol.allSub':'The application list is ignored. Direct names and subnets still apply. Local setting: a managed config cannot switch it on.',
     'hint.directDomains':'By name. For an endpoint that refuses the proxy address, and for intranet hosts reached by name.',
     'hint.subnets':'By address. Matches connections opened to an IP; one opened by name is matched by the names on the left.',
-    'hint.killswitch':'If the tunnel drops, cut the proxied applications off instead of letting them out directly.',
-    'hint.udp':'Send UDP through the proxy as well. Turn off if the proxy has no UDP support.',
+    'hint.killswitch':'Tunnel-down blocking is not yet verified. Do not rely on this switch to prevent a direct IP leak.',
+    'hint.udp':'UDP routing and blocking when off have not yet been verified on Windows.',
     'hint.tray':'Keep the icon next to the clock while the service is installed.','cfg.state.off':'not configured',
     'lbl.bypass':'Direct subnets','sw.killswitch':'Kill-switch','sw.udp':'Proxy UDP','sw.tray':'Show in tray',
     'h.proxiedApps':'Proxied applications','ph.app':'app.exe or full path','btn.browse':'Browse…','btn.add':'Add','title.reloadProc':'Refresh running processes',
@@ -523,7 +523,7 @@ const I18N = {
     'card.status':'Состояние','card.proxy':'Прокси','card.proxying':'Проксирование',
     'toggle.enabled':'Включено','toggle.paused':'На паузе',
     'btn.setup':'Установить (служба · пресет · запуск)','btn.start':'Запустить','btn.stop':'Остановить','btn.test':'Проверить прокси','btn.uninstall':'Удалить',
-    'status.notInstalled':'Служба не установлена','status.stopped':'Служба остановлена','status.paused':'Проксирование на паузе','status.active':'Активно — проксирование включено','status.tunnelDown':'Туннель не поднят — приложения заблокированы (kill-switch)',
+    'status.notInstalled':'Служба не установлена','status.stopped':'Служба остановлена','status.paused':'Проксирование на паузе','status.active':'Активно — проксирование включено','status.tunnelDown':'Туннель не поднят — возможен прямой выход в сеть',
     'engine.up':'движок работает · pid {pid}','engine.paused':'движок на паузе','engine.down':'движок остановлен','engine.other':'движок: {state}',
     'appsLine':'приложений: {n} · {mode}','killLine':'kill-switch {ks} · трей {tray}','on':'вкл','off':'выкл',
     'mode.allowlist':'allowlist','mode.blocklist':'blocklist',
@@ -536,8 +536,8 @@ const I18N = {
     'pol.all':'Весь трафик','pol.allSub':'Список приложений игнорируется. Прямые домены и подсети продолжают действовать. Настройка локальная: с сервера её включить нельзя.',
     'hint.directDomains':'По имени. Для эндпоинта, который не принимает адрес прокси, и для внутренних узлов, к которым обращаются по имени.',
     'hint.subnets':'По адресу. Срабатывает для соединений, открытых на IP; открытое по имени ловится списком слева.',
-    'hint.killswitch':'При обрыве туннеля резать проксируемые приложения, а не выпускать их напрямую.',
-    'hint.udp':'Отправлять через прокси и UDP. Выключите, если прокси не умеет UDP.',
+    'hint.killswitch':'Блокировка при обрыве туннеля ещё не подтверждена. Не рассчитывайте на этот тумблер как на защиту от утечки IP.',
+    'hint.udp':'Маршрутизация UDP и блокировка при выключении ещё не проверены на Windows.',
     'hint.tray':'Держать значок у часов, пока служба установлена.','cfg.state.off':'не настроен',
     'lbl.bypass':'Прямые подсети','sw.killswitch':'Kill-switch','sw.udp':'Проксировать UDP','sw.tray':'Значок в трее',
     'h.proxiedApps':'Проксируемые приложения','ph.app':'app.exe или полный путь','btn.browse':'Обзор…','btn.add':'Добавить','title.reloadProc':'Обновить список процессов',
