@@ -73,12 +73,15 @@ func securityHeaders(next http.Handler) http.Handler {
 // --- public feed ---
 
 func (s *Server) serveConfig(w http.ResponseWriter, r *http.Request) {
-	body, _, err := s.store.ServedBytes(r.PathValue("name"))
+	body, sig, err := s.store.ServedBytes(r.PathValue("name"))
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	if len(sig) != 0 {
+		w.Header().Set("X-SocksIt-Signature", string(sig))
+	}
 	w.Write(body)
 }
 
@@ -93,12 +96,15 @@ func (s *Server) serveSig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveMigrate(w http.ResponseWriter, r *http.Request) {
-	body, _, err := s.store.ServedMigrate(r.PathValue("name"))
+	body, sig, err := s.store.ServedMigrate(r.PathValue("name"))
 	if err != nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	if len(sig) != 0 {
+		w.Header().Set("X-SocksIt-Signature", string(sig))
+	}
 	w.Write(body)
 }
 

@@ -129,7 +129,12 @@ func (r *Runtime) fetchConfig(ctx context.Context) (configFetchResult, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	body, err := httpGetBytes(cctx, client, cfg.ConfigSource.URL, 1<<20)
+	var body []byte
+	if cfg.ConfigSigned() && strings.TrimSpace(cfg.ConfigSource.PubKey) != "" {
+		body, err = fetchSignedBytes(cctx, client, cfg.ConfigSource.URL, cfg.ConfigSource.PubKey, 1<<20, 64<<10)
+	} else {
+		body, err = httpGetBytes(cctx, client, cfg.ConfigSource.URL, 1<<20)
+	}
 	if err != nil {
 		res.Error = err.Error()
 		r.lastConfig.Store(&res)
@@ -139,17 +144,6 @@ func (r *Runtime) fetchConfig(ctx context.Context) (configFetchResult, error) {
 		if strings.TrimSpace(cfg.ConfigSource.PubKey) == "" {
 			err := errors.New("config_source.signed is on but no trusted key (pubkey) is set")
 			res.Error = err.Error()
-			r.lastConfig.Store(&res)
-			return res, err
-		}
-		sig, err := httpGetBytes(cctx, client, cfg.ConfigSource.URL+".sig", 64<<10)
-		if err != nil {
-			res.Error = "signature: " + err.Error()
-			r.lastConfig.Store(&res)
-			return res, err
-		}
-		if err := updates.VerifyWithKeyB64(body, string(sig), cfg.ConfigSource.PubKey); err != nil {
-			res.Error = "signature: " + err.Error()
 			r.lastConfig.Store(&res)
 			return res, err
 		}
@@ -374,17 +368,9 @@ func migrateURLFrom(u string) string {
 // ignored (never applied) rather than failing the whole config fetch.
 func (r *Runtime) fetchMigrate(ctx context.Context, client *http.Client, cfg *config.Config) (migrateInstr, bool) {
 	migURL := migrateURLFrom(cfg.ConfigSource.URL)
-	body, err := httpGetBytes(ctx, client, migURL, 64<<10)
+	body, err := fetchSignedBytes(ctx, client, migURL, cfg.ConfigSource.PubKey, 64<<10, 8<<10)
 	if err != nil {
-		return migrateInstr{}, false // absent or unreachable
-	}
-	sig, err := httpGetBytes(ctx, client, migURL+".sig", 8<<10)
-	if err != nil {
-		r.logf("WARN", "config: migrate sidecar has no signature — ignoring: %v", err)
-		return migrateInstr{}, false
-	}
-	if err := updates.VerifyWithKeyB64(body, string(sig), cfg.ConfigSource.PubKey); err != nil {
-		r.logf("WARN", "config: migrate sidecar signature invalid — ignoring: %v", err)
+		r.logf("WARN", "config: migrate sidecar unavailable or unverifiable — ignoring: %v", err)
 		return migrateInstr{}, false
 	}
 	var m migrateInstr
@@ -421,17 +407,62 @@ func applyMigrate(c *config.Config, m migrateInstr, local *config.Config) {
 }
 
 func httpGetBytes(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
+	body, _, err := httpGetBytesWithSignature(ctx, client, url, limit)
+	return body, err
+}
+
+// fetchSignedBytes accepts a signature delivered with the exact YAML response.
+// Legacy servers only have a separate .sig URL; a bounded retry handles a
+// publication between their two GETs. An invalid in-response signature never
+// falls back to the weaker two-request path.
+func fetchSignedBytes(ctx context.Context, client *http.Client, url, pubKey string, bodyLimit, sigLimit int64) ([]byte, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		body, headerSig, err := httpGetBytesWithSignature(ctx, client, url, bodyLimit)
+		if err != nil {
+			return nil, err
+		}
+		if headerSig != "" {
+			if err := updates.VerifyWithKeyB64(body, headerSig, pubKey); err != nil {
+				return nil, fmt.Errorf("response signature: %w", err)
+			}
+			return body, nil
+		}
+		sig, err := httpGetBytes(ctx, client, url+".sig", sigLimit)
+		if err != nil {
+			return nil, fmt.Errorf("signature: %w", err)
+		}
+		if err := updates.VerifyWithKeyB64(body, string(sig), pubKey); err == nil {
+			return body, nil
+		} else if attempt == 1 {
+			return nil, fmt.Errorf("signature: %w", err)
+		}
+	}
+	return nil, errors.New("signature verification failed")
+}
+
+func httpGetBytesWithSignature(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
+		return nil, "", fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	sig := resp.Header.Get("X-SocksIt-Signature")
+	if len(sig) > 1024 {
+		return nil, "", errors.New("response signature header is too large")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if int64(len(body)) > limit {
+		return nil, "", errors.New("response body is too large")
+	}
+	return body, sig, nil
 }

@@ -6,7 +6,45 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"socksit/internal/updates"
 )
+
+func TestPublicFeedCarriesSignatureOfItsBody(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := store.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := sampleProfile("team-a")
+	profile.Migrate = &MigrateView{ConfigURL: "https://new.example/config"}
+	if err := store.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuth(dir, false, time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ldap, err := NewLDAP(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(store, auth, NewAudit(dir), ldap)
+	for _, path := range []string{"/configs/team-a/socksit.yaml", "/configs/team-a/migrate.yaml"} {
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: HTTP %d", path, rec.Code)
+		}
+		if err := updates.VerifyWithKeyB64(rec.Body.Bytes(), rec.Header().Get("X-SocksIt-Signature"), pub); err != nil {
+			t.Fatalf("GET %s: body and signature header disagree: %v", path, err)
+		}
+	}
+}
 
 func TestHTTPProfileSaveReportsRevisionConflict(t *testing.T) {
 	dir := t.TempDir()
