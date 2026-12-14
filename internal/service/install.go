@@ -96,6 +96,9 @@ func Install(currentExe string) error {
 		return fmt.Errorf("create service: %w", err)
 	}
 	defer s.Close()
+	// Best-effort: the service applies the same policy itself on every start
+	// (ensureRecovery), so a failure here is repaired by its first run.
+	_ = applyRecovery(s)
 	return nil
 }
 

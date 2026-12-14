@@ -62,7 +62,10 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 }
 
 // Run starts SocksIt under the Windows Service Control Manager.
-func Run(rt *Runtime) error { return svc.Run(ServiceName, &handler{rt: rt}) }
+func Run(rt *Runtime) error {
+	rt.underSCM = true
+	return svc.Run(ServiceName, &handler{rt: rt})
+}
 
 // RunInteractive runs the identical handler on the console for development.
 func RunInteractive(rt *Runtime) error { return debug.Run(ServiceName, &handler{rt: rt}) }

@@ -57,6 +57,8 @@ type Runtime struct {
 	Actor      string // audit actor (local username)
 	Version    string // app version, reported to the update check
 
+	underSCM bool // started by the SCM (set by Run in svc.go): the installed service is ours to configure
+
 	enabled      atomic.Bool
 	sup          atomic.Pointer[engine.Supervisor]
 	restartCh    chan struct{}
@@ -97,6 +99,17 @@ func (r *Runtime) Run(ctx context.Context) error {
 	}
 	r.logf("INFO", "starting SocksIt %s (config %s, logs %s)", r.Version, r.configPath(), r.DataDir)
 	r.logf("INFO", "edit settings via `socksit gui`, the tray icon, or the config file (changes apply automatically)")
+
+	// A fatal runtime error ends the process so that the engine's job object
+	// closes (see superviseLoop); the SCM has to bring the service back, and it
+	// only does that if told to. Applied on every start, so installs that predate
+	// the policy — and ones registered by the MSI, which does not declare it —
+	// pick it up on their next run.
+	if r.underSCM {
+		if err := ensureRecovery(); err != nil {
+			r.logf("WARN", "could not set the service recovery policy — after a fatal error the service will stay stopped until it is started by hand: %v", err)
+		}
+	}
 
 	var auditW io.Writer = io.Discard
 	if rot, err := logfile.NewRotator(filepath.Join(r.DataDir, "audit.log"), auditLogMaxSize, auditLogBackups); err == nil {
