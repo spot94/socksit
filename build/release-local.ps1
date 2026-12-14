@@ -113,7 +113,7 @@ pwsh -File build/fetch-engine.ps1
 
 Step "Building socksit.exe"
 $env:CGO_ENABLED = '0'
-go build -trimpath -ldflags "-H=windowsgui -s -w -X main.Version=$Version" -o "$dist/socksit.exe" ./cmd/socksit
+go build -trimpath -ldflags "-H=windowsgui -s -w -X main.Version=$Version -X socksit/internal/enginedl.FallbackReleaseURL=https://github.com/$Repo/releases/download/$tag" -o "$dist/socksit.exe" ./cmd/socksit
 if ($LASTEXITCODE) { throw "go build failed" }
 Copy-Item 'assets/bin/sing-box.exe' "$dist/sing-box.exe" -Force
 Note ("socksit.exe {0:N0} bytes" -f (Get-Item "$dist/socksit.exe").Length)

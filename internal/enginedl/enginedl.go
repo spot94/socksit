@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"socksit/internal/updates"
 )
 
 // Version and SHA256 must match assets/bin/VERSION and the shipped engine. Bump
@@ -28,10 +30,13 @@ const (
 
 	OfficialZipURL = "https://github.com/SagerNet/sing-box/releases/download/v" + Version +
 		"/sing-box-" + Version + "-windows-amd64.zip"
-	FallbackExeURL = "https://github.com/spot94/socksit/releases/latest/download/sing-box.exe"
-
 	maxRead = 120 << 20 // 120 MiB cap (engine ~45 MiB, zip ~20 MiB)
 )
+
+// FallbackReleaseURL is set by release builds to the exact tagged release URL.
+// Developer builds leave it empty. The signed manifest must name this engine
+// version and authenticate the shipped executable's final, possibly signed bytes.
+var FallbackReleaseURL string
 
 // Ensure writes a verified sing-box.exe to dest. If dest already exists and its
 // hash matches, it does nothing. Otherwise it downloads (official first, then the
@@ -55,15 +60,33 @@ func Ensure(ctx context.Context, client *http.Client, dest string) error {
 		return write(dest, exe)
 	}
 
-	if b, err := download(ctx, client, FallbackExeURL); err != nil {
-		errs = append(errs, "fallback: "+err.Error())
-	} else if err := verifyBytes(b); err != nil {
-		errs = append(errs, "fallback: "+err.Error())
-	} else {
-		return write(dest, b)
+	if FallbackReleaseURL != "" {
+		if err := fallback(ctx, client, dest); err != nil {
+			errs = append(errs, "fallback: "+err.Error())
+		} else {
+			return nil
+		}
 	}
 
 	return fmt.Errorf("could not obtain a verified sing-box.exe %s: %s", Version, strings.Join(errs, "; "))
+}
+
+func fallback(ctx context.Context, client *http.Client, dest string) error {
+	m, err := updates.Fetch(ctx, client, FallbackReleaseURL, "stable")
+	if err != nil {
+		return fmt.Errorf("signed release manifest: %w", err)
+	}
+	if m.Engine.Version != Version {
+		return fmt.Errorf("release engine version %q does not match required %q", m.Engine.Version, Version)
+	}
+	if strings.TrimSpace(m.Engine.URL) == "" || strings.TrimSpace(m.Engine.SHA256) == "" {
+		return errors.New("signed manifest has no engine URL or checksum")
+	}
+	b, err := updates.DownloadVerified(ctx, client, m.Engine.URL, m.Engine.SHA256)
+	if err != nil {
+		return err
+	}
+	return write(dest, b)
 }
 
 func verifyFile(path string) error {

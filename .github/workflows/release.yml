@@ -82,7 +82,7 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath \
-            -ldflags "-H=windowsgui -s -w -X main.Version=${{ steps.meta.outputs.version }}" \
+            -ldflags "-H=windowsgui -s -w -X main.Version=${{ steps.meta.outputs.version }} -X socksit/internal/enginedl.FallbackReleaseURL=https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}" \
             -o dist/socksit.exe ./cmd/socksit
           cp assets/bin/sing-box.exe dist/sing-box.exe
 
