@@ -30,9 +30,20 @@
   Build without signing. For dry runs only — the whole point of this script is
   that releases are signed.
 
+.PARAMETER Prerelease
+  Publish as a GitHub pre-release, for a pilot. GitHub never serves a
+  pre-release as "latest", so clients on the default update endpoint are not
+  offered it; a test machine is pointed at the tagged URL instead. Clear the
+  mark on the release page once the pilot has passed.
+
 .EXAMPLE
   # dry run: everything except signing and publishing
   pwsh build/release-local.ps1 -Version 0.3.2 -Unsigned -NoPublish
+
+.EXAMPLE
+  # pilot: published, but offered to nobody until the pre-release mark is cleared
+  $env:GITHUB_TOKEN = '<token with repo scope>'
+  pwsh build/release-local.ps1 -Version 0.3.2 -Prerelease
 
 .EXAMPLE
   # the real thing
@@ -49,6 +60,10 @@ param(
   # to anyone outside the perimeter where that root is distributed.
   [switch]$SelfSigned,
   [switch]$NoPublish,
+  # Without this a release is "latest" the moment it is uploaded, and every
+  # client is offered it: there is no pilot. A pre-release reaches only the
+  # machines whose update.endpoint names the tag.
+  [switch]$Prerelease,
   # Only for dry runs. A published release without the installer would send
   # everyone back to the exe-swap update path.
   [switch]$SkipInstaller,
@@ -192,12 +207,15 @@ Step "Publishing the GitHub release"
 $curlProxy = if ($Proxy) { @('--proxy', $Proxy) } else { @() }
 $auth = @('-H', "Authorization: Bearer $env:GITHUB_TOKEN", '-H', 'Accept: application/vnd.github+json')
 
+$bodyNotes = @()
+if ($Prerelease) { $bodyNotes += "> **Pre-release for a pilot.** Clients on the default update endpoint are not offered this build until the pre-release mark is cleared." }
+if ($Unsigned) { $bodyNotes += "> **Unsigned build** - no code-signing certificate was used, so SmartScreen and antivirus will warn. See docs/signing.md." }
+elseif ($SelfSigned) { $bodyNotes += "> **Signed with the project self-signed certificate.** Valid only where its root has been distributed (corporate GPO); public downloads still show a SmartScreen warning. See docs/signing.md." }
+
 $body = @{
-  tag_name = $tag; name = "SocksIt $Version"; draft = $false; prerelease = $false
+  tag_name = $tag; name = "SocksIt $Version"; draft = $false; prerelease = [bool]$Prerelease
   generate_release_notes = $true
-  body = if ($Unsigned) { "> **Unsigned build** - no code-signing certificate was used, so SmartScreen and antivirus will warn. See docs/signing.md." }
-         elseif ($SelfSigned) { "> **Signed with the project self-signed certificate.** Valid only where its root has been distributed (corporate GPO); public downloads still show a SmartScreen warning. See docs/signing.md." }
-         else { "" }
+  body = $bodyNotes -join "`n`n"
 } | ConvertTo-Json -Compress
 $tmp = New-TemporaryFile
 Set-Content $tmp $body -Encoding utf8
@@ -215,6 +233,24 @@ foreach ($f in Get-ChildItem $dist) {
 }
 
 Write-Host "`nPublished: $($created.html_url)" -ForegroundColor Green
+if ($Prerelease) {
+  Write-Host @"
+
+Pre-release: "latest" still points at the previous release, so no client is offered $Version yet.
+
+Verify it (checks the signature with the key baked into clients):
+  go run ./cmd/mksign verify -endpoint $base
+
+Pilot: on a test machine set update.endpoint to
+  $base
+and install the update from the panel.
+
+To release it to everyone, edit the release on GitHub: clear "Set as a pre-release" and
+tick "Set as the latest release". Then check what clients see:
+  go run ./cmd/mksign verify -endpoint https://github.com/$Repo/releases/latest/download
+"@ -ForegroundColor DarkGray
+  return
+}
 Write-Host @"
 
 Verify before telling anyone (checks the signature with the key baked into clients):
