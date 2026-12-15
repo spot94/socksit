@@ -58,6 +58,27 @@ func engineFor(c *config.Config) string {
 	return enginedl.Version
 }
 
+// ForEngineBefore114 reports whether the config for c will be written for an
+// engine older than 1.14.
+func ForEngineBefore114(c *config.Config) bool { return beforeEngine114(engineFor(c)) }
+
+// WrittenForEngineBefore114 reports whether a generated engine config was
+// written for an engine older than 1.14. The TUN inbound tells the two apart:
+// every later schema names its dns_mode. ok is false when js is not a generated
+// config with a TUN inbound.
+func WrittenForEngineBefore114(js []byte) (before, ok bool) {
+	var c Config
+	if json.Unmarshal(js, &c) != nil {
+		return false, false
+	}
+	for _, in := range c.Inbounds {
+		if in.Type == "tun" {
+			return in.DNSMode == "", true
+		}
+	}
+	return false, false
+}
+
 // Generate builds a sing-box Config from a SocksIt config, in the schema of the
 // engine it is for (see engineFor): 1.14, or 1.13 for the engine of the previous
 // release. The output is expected to pass `sing-box check` (asserted by the tests).

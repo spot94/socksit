@@ -153,3 +153,50 @@ func TestBeforeEngine114(t *testing.T) {
 		}
 	}
 }
+
+// The service tells which engine line the previous run was on from the config it
+// left on disk — the one thing that outlives both the engine file and the
+// service binary.
+func TestGeneratedConfigTellsWhichEngineLineItWasWrittenFor(t *testing.T) {
+	for version, wantBefore := range map[string]bool{
+		"1.13.14": true,
+		"1.13.21": true,
+		"1.14.9":  false,
+		"1.15.0":  false,
+	} {
+		c := baseCfg()
+		c.EngineVersion = version
+		if got := ForEngineBefore114(c); got != wantBefore {
+			t.Errorf("ForEngineBefore114 for %s = %v, want %v", version, got, wantBefore)
+		}
+		js, err := GenerateJSON(c)
+		if err != nil {
+			t.Fatalf("GenerateJSON for %s: %v", version, err)
+		}
+		before, ok := WrittenForEngineBefore114(js)
+		if !ok {
+			t.Errorf("a config generated for %s was not recognised as one", version)
+		}
+		if before != wantBefore {
+			t.Errorf("a config generated for %s reads as written for an engine before 1.14 = %v, want %v", version, before, wantBefore)
+		}
+	}
+
+	pinned := baseCfg()
+	if got, want := ForEngineBefore114(pinned), beforeEngine114(enginedl.Version); got != want {
+		t.Errorf("with no engine named, ForEngineBefore114 = %v, want %v (the pinned engine)", got, want)
+	}
+}
+
+func TestWhatIsNotAGeneratedConfigTellsNothing(t *testing.T) {
+	for name, js := range map[string]string{
+		"empty":      ``,
+		"not json":   `proxy: {address: 10.0.0.1}`,
+		"no inbound": `{"log":{"level":"info"}}`,
+		"no tun":     `{"inbounds":[{"type":"mixed","tag":"in"}]}`,
+	} {
+		if before, ok := WrittenForEngineBefore114([]byte(js)); ok || before {
+			t.Errorf("%s: got before=%v ok=%v, want neither", name, before, ok)
+		}
+	}
+}

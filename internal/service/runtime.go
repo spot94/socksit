@@ -67,6 +67,12 @@ type Runtime struct {
 	runEngine   func(ctx context.Context, sup *engine.Supervisor) error
 	stopTimeout time.Duration
 
+	// The fake-ip table was started afresh for a new engine line and Windows may
+	// still hold addresses from the old one (see fakeiprenew_windows.go). Touched
+	// by the supervise loop only. flushDNS stands in for the real flush in tests.
+	dnsFlushPending bool
+	flushDNS        func() error
+
 	// The engine file itself: which version is in place, and getting the pinned
 	// one there (see enginekeeper_windows.go). keeper is built on first use unless
 	// a test brings its own; obtainEngine stands in for the download in tests.
@@ -313,6 +319,7 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 			}
 			continue
 		}
+		r.renewFakeIPTableForNewEngine(cfg)
 		js, err := singbox.GenerateJSON(cfg)
 		if err == nil {
 			err = os.WriteFile(r.genPath(), js, 0o600)
@@ -349,6 +356,12 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 		if keeper.onTrial() {
 			trial = time.After(keeper.trial)
 		}
+		// After a renewed fake-ip table, Windows is made to forget the old
+		// addresses once this engine is there to hand out the new ones.
+		var forget <-chan time.Time
+		if r.dnsFlushPending {
+			forget = time.After(dnsFlushPoll)
+		}
 
 	supervising:
 		for {
@@ -359,6 +372,13 @@ func (r *Runtime) superviseLoop(ctx context.Context) error {
 					trial = nil
 				} else {
 					trial = time.After(keeper.trial)
+				}
+			case <-forget:
+				if keeper.healthy(sup) {
+					r.dnsFlushPending, forget = false, nil
+					r.flushDNSCache()
+				} else {
+					forget = time.After(dnsFlushPoll)
 				}
 			case <-ctx.Done():
 				cancel()
