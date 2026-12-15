@@ -65,7 +65,7 @@ GitHub repo ──Actions──▶ build ▶ sign exe (signtool) ▶ sha256
 
 | Профиль | `endpoint` (пример) | CI | Когда |
 |---|---|---|---|
-| **On-prem** (реком. для контура) | `https://updates.corp.local/socksit/stable` | GitLab CI | закрытый корпоративный периметр |
+| **On-prem** (реком. для контура) | `https://updates.corp.example/socksit/stable` | GitLab CI | закрытый корпоративный периметр |
 | **GitLab Pages/Registry** | `https://<gitlab>/socksit/-/releases/…` | GitLab CI | внутри, но без своего сервера раздачи |
 | **GitHub Releases** | `https://github.com/<owner>/<repo>/releases/latest/download` | GitHub Actions | личное/открытое/вне закрытого контура |
 
@@ -99,13 +99,13 @@ GitHub repo ──Actions──▶ build ▶ sign exe (signtool) ▶ sha256
   "notes_en": "Fixes X; adds Y.",
   "notes_ru": "Исправлено X; добавлено Y.",
   "app": {
-    "url": "https://updates.corp.local/socksit/stable/socksit-0.2.0-amd64.exe",
+    "url": "https://updates.corp.example/socksit/stable/socksit-0.2.0-amd64.exe",
     "sha256": "9f2b…",
     "size": 11761152
   },
   "engine": {
     "version": "1.14.9",
-    "url": "https://updates.corp.local/socksit/engine/sing-box-1.14.9-windows-amd64.exe",
+    "url": "https://updates.corp.example/socksit/engine/sing-box-1.14.9-windows-amd64.exe",
     "sha256": "a1c4…"
   }
 }
